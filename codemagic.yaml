@@ -1,0 +1,38 @@
+# Builds the app on Codemagic's Mac and uploads it to TestFlight.
+# Signing files (certificate + App Store profile) live in Codemagic under
+# codemagic.yaml settings > Code signing identities; nothing secret is in this repo.
+workflows:
+  ios-testflight:
+    name: KareySharey to TestFlight
+    max_build_duration: 45
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: CODEMAGIC_KEY_NAME   # the name given to the App Store Connect API key in Codemagic
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.kareysharey.app
+      vars:
+        XCODE_PROJECT: "KareySharey.xcodeproj"
+        XCODE_SCHEME: "KareySharey"
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen
+        script: brew install xcodegen
+      - name: Stamp the build number
+        script: |
+          sed -i '' "s/CURRENT_PROJECT_VERSION: .*/CURRENT_PROJECT_VERSION: \"${PROJECT_BUILD_NUMBER:-1}\"/" project.yml
+          grep CURRENT_PROJECT_VERSION project.yml
+      - name: Generate the Xcode project
+        script: xcodegen generate
+      - name: Apply signing profiles
+        script: xcode-project use-profiles
+      - name: Build the app
+        script: xcode-project build-ipa --project "$XCODE_PROJECT" --scheme "$XCODE_SCHEME"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false

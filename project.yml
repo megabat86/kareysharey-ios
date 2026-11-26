@@ -1,0 +1,40 @@
+name: KareySharey
+options:
+  bundleIdPrefix: com.kareysharey
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    VERSIONING_SYSTEM: apple-generic
+targets:
+  KareySharey:
+    type: application
+    platform: iOS
+    sources:
+      - KareySharey
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kareysharey.app
+        PRODUCT_NAME: KareySharey
+        GENERATE_INFOPLIST_FILE: "YES"
+        INFOPLIST_KEY_CFBundleDisplayName: KareySharey
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: "NO"
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.lifestyle
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+schemes:
+  KareySharey:
+    build:
+      targets:
+        KareySharey: all
+    run:
+      config: Debug
+    archive:
+      config: Release
