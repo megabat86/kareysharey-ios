@@ -6,6 +6,14 @@ workflows:
     name: KareySharey to TestFlight
     max_build_duration: 45
     instance_type: mac_mini_m2
+    triggering:            # build on every push to main, no button press needed
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+      cancel_previous_builds: true
     integrations:
       app_store_connect: CodemagicKareySharey   # the App Store Connect API key as named in Codemagic
     environment:
