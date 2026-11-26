@@ -9,4 +9,4 @@ Native SwiftUI app, iOS 17+, iPhone only. Bundle ID `com.kareysharey.app`.
 - The app is free and launches with no in-app purchases.
 - Design source: the design canvas and feature spec on claude.ai (see Cole's register). Palette lives in `KareySharey/Theme.swift`: cloud blue ground, warm yellow buttons.
 - Karen is she/her, always.
-- Current state (11/26/26): shell only, sample data, no sign-in and no network calls.
+- Current state (11/26/26): shell only, sample data, no sign-in and no network calls. Upcoming logs a dose through a confirm sheet (time, amount) and can add a medication.

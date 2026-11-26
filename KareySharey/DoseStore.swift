@@ -41,9 +41,18 @@ final class DoseStore: ObservableObject {
         }
     }
 
-    func give(_ id: UUID) {
+    /// Logs a dose at the confirmed time and amount. The amount becomes the default next time.
+    func give(_ id: UUID, at time: Date, dose: String) {
         guard let index = meds.firstIndex(where: { $0.id == id }) else { return }
-        meds[index].lastGiven = Date()
+        meds[index].lastGiven = time
+        let trimmed = dose.trimmingCharacters(in: .whitespaces)
+        if !trimmed.isEmpty { meds[index].strength = trimmed }
+    }
+
+    /// Adds a medication that is due straight away.
+    func add(name: String, dose: String, intervalHours: Double) {
+        let due = Date().addingTimeInterval(-intervalHours * 3600)
+        meds.append(Med(id: UUID(), name: name, strength: dose, intervalHours: intervalHours, lastGiven: due))
     }
 
     func toggleSort() {
