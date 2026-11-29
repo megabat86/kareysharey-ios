@@ -21,6 +21,7 @@ struct RootView: View {
 struct Screen<Content: View>: View {
     let title: String
     let content: Content
+    @EnvironmentObject private var session: Session
     @State private var showER = false
     @State private var showAccount = false
 
@@ -36,7 +37,7 @@ struct Screen<Content: View>: View {
                 .navigationTitle(title)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Text("Karen")
+                        Text(session.petName ?? "Karen")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(Theme.ink)
                             .padding(.vertical, 5)
@@ -68,10 +69,7 @@ struct Screen<Content: View>: View {
                     )
                 }
                 .sheet(isPresented: $showAccount) {
-                    PlaceholderSheet(
-                        title: "Account",
-                        message: "Sign-in, sharing, text size and help will live here."
-                    )
+                    AccountSheet()
                 }
         }
     }

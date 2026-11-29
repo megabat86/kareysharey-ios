@@ -1,0 +1,142 @@
+import Foundation
+
+/// A pet as the sign-in routes return it.
+struct PetRef: Codable, Identifiable, Hashable {
+    let name: String
+    let slug: String
+    var id: String { slug }
+}
+
+struct LookupMethods: Codable {
+    let password: Bool
+    let text: String?      // "ending in 94" when a phone is on file
+    let apple: Bool
+}
+
+struct LookupReply: Codable {
+    let pets: [PetRef]
+    let methods: LookupMethods?
+}
+
+struct PetsReply: Codable { let pets: [PetRef] }
+struct SignInReply: Codable { let token: String; let slug: String? }
+struct CodeSentReply: Codable { let sentTo: String }
+struct ForgotReply: Codable { let sentTo: String }
+struct AppleStartReply: Codable { let nonce: String }
+struct OkReply: Codable { let ok: Bool? }
+
+struct AppleReply: Codable {
+    let status: String             // "ok" or "unlinked"
+    let token: String?
+    let slug: String?
+    let pets: [PetRef]?
+    let appleTicket: String?
+    let appleEmail: String?
+    let privateEmail: Bool?
+}
+
+struct APIError: LocalizedError {
+    let message: String
+    let code: String?
+    let lockedUntil: Double?       // milliseconds since 1970, sent when text codes are paused
+    let status: Int
+    var errorDescription: String? { message }
+}
+
+private struct ErrorBody: Codable {
+    let error: String?
+    let code: String?
+    let lockedUntil: Double?
+}
+
+/// Talks to the KareySharey Worker. Every call says it's the app, so sign-ins idle out at 90 days.
+enum API {
+    static let base = URL(string: "https://kareysharey.com")!
+
+    static func send<T: Decodable>(
+        _ method: String,
+        _ path: String,
+        body: [String: Any]? = nil,
+        token: String? = nil
+    ) async throws -> T {
+        guard let url = URL(string: path, relativeTo: base) else {
+            throw APIError(message: "Bad address", code: nil, lockedUntil: nil, status: 0)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = 20
+        req.setValue("ios", forHTTPHeaderField: "X-KS-Client")
+        req.setValue("KareySharey/iOS", forHTTPHeaderField: "User-Agent")
+        if let token { req.setValue(token, forHTTPHeaderField: "X-Owner-Token") }
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: req)
+        } catch {
+            throw APIError(message: "Couldn't reach KareySharey. Check your connection and try again.", code: "offline", lockedUntil: nil, status: 0)
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let e = try? JSONDecoder().decode(ErrorBody.self, from: data)
+            throw APIError(message: e?.error ?? "Something went wrong (\(status)).", code: e?.code, lockedUntil: e?.lockedUntil, status: status)
+        }
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw APIError(message: "KareySharey sent a reply the app couldn't read.", code: "decode", lockedUntil: nil, status: status)
+        }
+    }
+
+    static func lookup(email: String) async throws -> LookupReply {
+        try await send("POST", "/api/public/lookup", body: ["email": email])
+    }
+
+    static func login(pet: String, password: String, appleTicket: String?) async throws -> SignInReply {
+        var body: [String: Any] = ["pet": pet, "password": password]
+        if let appleTicket { body["appleTicket"] = appleTicket }
+        return try await send("POST", "/api/public/login", body: body)
+    }
+
+    static func sendCode(pet: String) async throws -> CodeSentReply {
+        try await send("POST", "/api/public/login/code", body: ["pet": pet])
+    }
+
+    static func checkCode(pet: String, code: String, appleTicket: String?) async throws -> SignInReply {
+        var body: [String: Any] = ["pet": pet, "code": code]
+        if let appleTicket { body["appleTicket"] = appleTicket }
+        return try await send("POST", "/api/public/login/code/check", body: body)
+    }
+
+    static func forgot(pet: String) async throws -> ForgotReply {
+        try await send("POST", "/api/public/forgot", body: ["pet": pet])
+    }
+
+    static func appleStart() async throws -> AppleStartReply {
+        try await send("GET", "/api/public/apple/start")
+    }
+
+    static func apple(idToken: String, code: String?, firstName: String?, lastName: String?) async throws -> AppleReply {
+        var body: [String: Any] = ["idToken": idToken]
+        if let code { body["code"] = code }
+        if firstName != nil || lastName != nil {
+            body["name"] = ["firstName": firstName ?? "", "lastName": lastName ?? ""]
+        }
+        return try await send("POST", "/api/public/apple", body: body)
+    }
+
+    static func family(token: String) async throws -> PetsReply {
+        try await send("GET", "/api/owner/family", token: token)
+    }
+
+    static func switchPet(slug: String, token: String) async throws -> SignInReply {
+        try await send("POST", "/api/owner/switch", body: ["slug": slug], token: token)
+    }
+
+    static func signOut(token: String) async throws -> OkReply {
+        try await send("POST", "/api/owner/signout", body: [:], token: token)
+    }
+}
