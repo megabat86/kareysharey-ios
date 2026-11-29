@@ -17,7 +17,8 @@ Native SwiftUI app, iOS 17+, iPhone only. Bundle ID `com.kareysharey.app`.
 - Apple with several pets: the pills slide down under the button with the most recent pet picked; Open or pick another.
 - Worker routes the app calls (send `X-KS-Client: ios` so sessions idle out at 90 days instead of 30):
   - `GET /api/public/apple/start` returns a single-use nonce; pass it as the Apple request's nonce, unhashed.
-  - `POST /api/public/apple {idToken, code, name}` returns `{status:"ok", token, slug, pets}` or `{status:"unlinked", appleTicket, appleEmail, privateEmail}`. Unlinked: sign in once with password or code, passing `appleTicket`, or start a new pet via signup with `appleTicket` (password optional).
+  - `POST /api/public/apple {idToken, code, name}` returns `{status:"ok", token, slug, pets}` or `{status:"unlinked", appleTicket, appleEmail, privateEmail}`. Unlinked: sign in once with password or code, passing `appleTicket`, or start a new pet via signup with `appleTicket`. Every account still needs a password (Cole 11/29/26).
+  - Text codes: six boxes like Apple's, digits only, submitted on the 6th digit (the website's `src/components/CodeBoxes.jsx` is the behavior to match). 5 wrong codes pause text codes for that number for an hour (429, `code:"code_locked"`, `lockedUntil`); the password still works.
   - `POST /api/public/lookup {email}` returns pets and methods; `POST /api/public/login {pet, password, appleTicket?}`; `POST /api/public/login/code {pet}` + `/check {pet, code, appleTicket?}`.
   - Every sign-in returns a revocable session token. Keep it in the Keychain, reopen with Face ID, and send it as `X-Owner-Token`. A 401 with `code:"signed_out"` means it was revoked: show sign-in.
   - Account › Sign-in & security: `GET /api/owner/sessions`, `DELETE /api/owner/sessions/:id`, `POST /api/owner/signout`, `/signout-all`, `/password`, `POST|DELETE /api/owner/apple/link`.
