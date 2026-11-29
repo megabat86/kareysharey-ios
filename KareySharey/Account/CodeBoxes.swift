@@ -6,8 +6,13 @@ import SwiftUI
 /// shifting the others. Tapping a box puts the cursor after its digit; double-tapping selects the digit so
 /// the next one typed replaces it. The code iOS offers from Messages fills all six.
 struct CodeBoxes: View {
-    var disabled = false
+    let disabled: Bool
     let onComplete: (String) -> Void
+
+    init(disabled: Bool = false, onComplete: @escaping (String) -> Void) {
+        self.disabled = disabled
+        self.onComplete = onComplete
+    }
 
     private static let count = 6
     private static let sentinel = "\u{200B}"   // keeps the hidden field non-empty so Delete is noticed
