@@ -11,12 +11,16 @@ Native SwiftUI app, iOS 17+, iPhone only. Bundle ID `com.kareysharey.app`.
 - Karen is she/her, always.
 - Current state (11/26/26): shell only, sample data, no sign-in and no network calls. Upcoming logs a dose through a confirm sheet (time, amount) and can add a medication.
 
-## Sign-in plan (Cole's rulings, 11/28/26)
+## Sign-in (Cole's rulings 11/28–29/26; the server side is built in the KareySharey Worker)
 
-- One landing page. Sign in with Apple sits at the top.
-- Below it, email. An email that matches an owner shows that owner's pets as pills to pick from. Showing pet names before sign-in is Cole's call and is fine.
-- After picking a pet: the owner password, or a text code to the phone on file with no password.
-- Signing in returns the KareySharey Worker's existing 30-day pet-owner session. The app keeps it in the Keychain and reopens with Face ID.
-- Worker routes still to build: email lookup, text code send and check, Sign in with Apple check and link.
-- Account deletion is an Apple requirement and is not built yet. It must also revoke the Sign in with Apple grant on Apple's side.
-- Karen already has an owner password.
+- One sign-in sheet, the same as the website: Sign in with Apple at the top, then email. The owner's pets slide down as pills (pet names before sign-in is Cole's call), then the password or a text code to the phone on file, no password needed.
+- Apple with several pets: the pills slide down under the button with the most recent pet picked; Open or pick another.
+- Worker routes the app calls (send `X-KS-Client: ios` so sessions idle out at 90 days instead of 30):
+  - `GET /api/public/apple/start` returns a single-use nonce; pass it as the Apple request's nonce, unhashed.
+  - `POST /api/public/apple {idToken, code, name}` returns `{status:"ok", token, slug, pets}` or `{status:"unlinked", appleTicket, appleEmail, privateEmail}`. Unlinked: sign in once with password or code, passing `appleTicket`, or start a new pet via signup with `appleTicket` (password optional).
+  - `POST /api/public/lookup {email}` returns pets and methods; `POST /api/public/login {pet, password, appleTicket?}`; `POST /api/public/login/code {pet}` + `/check {pet, code, appleTicket?}`.
+  - Every sign-in returns a revocable session token. Keep it in the Keychain, reopen with Face ID, and send it as `X-Owner-Token`. A 401 with `code:"signed_out"` means it was revoked: show sign-in.
+  - Account › Sign-in & security: `GET /api/owner/sessions`, `DELETE /api/owner/sessions/:id`, `POST /api/owner/signout`, `/signout-all`, `/password`, `POST|DELETE /api/owner/apple/link`.
+  - Delete: `POST /api/owner/delete {scope:"pet"|"account", confirm:true}`. It needs a sign-in from the last 15 minutes, otherwise the app asks to sign in again first. Karen is locked against deletion.
+- Apple setup (done 11/29/26): Sign in with Apple is on for `com.kareysharey.app`; the website uses Services ID `com.kareysharey.web` under it; Codemagic signs with the regenerated profile `ks_appstore_siwa`. The old `ks_appstore` profile in Codemagic is stale and unused.
+- Codemagic's GitHub webhook was missing until 11/29/26, so builds 2+ start on push from then.
