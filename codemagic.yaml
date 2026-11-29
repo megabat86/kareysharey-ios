@@ -17,9 +17,11 @@ workflows:
     integrations:
       app_store_connect: CodemagicKareySharey   # the App Store Connect API key as named in Codemagic
     environment:
-      ios_signing:
-        distribution_type: app_store
-        bundle_identifier: com.kareysharey.app
+      ios_signing:            # named explicitly: ks_appstore_siwa is the profile regenerated with Sign in with Apple (11/29/26)
+        provisioning_profiles:
+          - ks_appstore_siwa
+        certificates:
+          - ks_distribution
       vars:
         XCODE_PROJECT: "KareySharey.xcodeproj"
         XCODE_SCHEME: "KareySharey"

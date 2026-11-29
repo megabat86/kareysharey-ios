@@ -16,6 +16,10 @@ targets:
     platform: iOS
     sources:
       - KareySharey
+    entitlements:            # XcodeGen writes this file in CI; the App Store profile carries the same capability
+      path: KareySharey/KareySharey.entitlements
+      properties:
+        com.apple.developer.applesignin: [Default]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kareysharey.app
