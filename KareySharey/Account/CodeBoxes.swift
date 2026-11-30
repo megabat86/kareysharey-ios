@@ -1,11 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// Six code boxes, the same behavior as the website's (Cole 11/29/26). Digits only, one per box, and the
-/// code goes in on the 6th digit. The cursor sits after a box: typing fills the next box and moves on,
-/// overwriting a digit already there. Delete clears the digit before the cursor and steps back without
-/// shifting the others. Tapping a box puts the cursor after its digit; double-tapping selects the digit so
-/// the next one typed replaces it. The code iOS offers from Messages fills all six.
+/// Six code boxes (Cole 11/29/26). Digits only, one per box, and the code goes in once all six are filled.
+/// One box is always the highlighted one. Tapping a box highlights it. Typing a digit overwrites the
+/// highlighted box and moves the highlight one box right. Delete clears the highlighted box; pressed again
+/// on an empty box it steps one box left and clears that one. Nothing ever shifts sideways. The code iOS
+/// offers from Messages fills all six. The website's CodeBoxes.jsx behaves the same way.
 struct CodeBoxes: View {
     let disabled: Bool
     let onComplete: (String) -> Void
@@ -18,15 +18,8 @@ struct CodeBoxes: View {
     private static let count = 6
 
     @State private var digits = Array(repeating: "", count: CodeBoxes.count)
-    @State private var pos = 0                 // how many boxes sit before the cursor
-    @State private var selected = -1           // a double-tapped box
+    @State private var current = 0             // the highlighted box
     @State private var focused = false
-
-    /// The box the cursor is drawn in: the next empty one, or the one whose digit it sits after.
-    private var cursorBox: Int {
-        if pos < CodeBoxes.count && digits[pos].isEmpty { return pos }
-        return max(0, pos - 1)
-    }
 
     var body: some View {
         ZStack {
@@ -47,70 +40,45 @@ struct CodeBoxes: View {
     }
 
     private func box(_ i: Int) -> some View {
-        let isSelected = selected == i
-        let hasCursor = focused && !isSelected && selected < 0 && cursorBox == i
-        return ZStack {
-            Text(digits[i])
-                .font(.title2.weight(.bold).monospacedDigit())
-                .foregroundStyle(Theme.ink)
-            if hasCursor {
-                // the cursor: centered in an empty box, just right of the digit in a filled one
-                Rectangle()
-                    .fill(Theme.blue)
-                    .frame(width: 2, height: 26)
-                    .offset(x: digits[i].isEmpty ? 0 : 13)
+        let on = focused && current == i
+        return Text(digits[i])
+            .font(.title2.weight(.bold).monospacedDigit())
+            .foregroundStyle(Theme.ink)
+            .frame(maxWidth: .infinity, minHeight: 58)
+            .background(on ? Theme.yellow.opacity(0.35) : Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(on ? Theme.blue : Theme.line, lineWidth: on ? 2 : 1.5)
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard !disabled else { return }
+                current = i
+                focused = true
             }
-        }
-        .frame(maxWidth: .infinity, minHeight: 58)
-        .background(isSelected ? Theme.yellow.opacity(0.45) : Theme.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(hasCursor || isSelected ? Theme.blue : Theme.line, lineWidth: hasCursor || isSelected ? 2 : 1.5)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            guard !disabled else { return }
-            if digits[i].isEmpty {
-                selected = -1
-                pos = i
-            } else {
-                selected = i
-                pos = i
-            }
-            focused = true
-        }
-        .onTapGesture {
-            guard !disabled else { return }
-            selected = -1
-            pos = digits[i].isEmpty ? i : i + 1
-            focused = true
-        }
     }
 
     private func typed(_ text: String) {
         if text.count >= CodeBoxes.count {
-            selected = -1
             digits = text.prefix(CodeBoxes.count).map { String($0) }
-            pos = CodeBoxes.count
+            current = CodeBoxes.count - 1
         } else {
             for ch in text {
-                let at = selected >= 0 ? selected : pos
-                selected = -1
-                guard at < CodeBoxes.count else { break }
-                digits[at] = String(ch)
-                pos = at + 1
+                digits[current] = String(ch)
+                if current < CodeBoxes.count - 1 { current += 1 }
             }
         }
         if digits.allSatisfy({ !$0.isEmpty }) { onComplete(digits.joined()) }
     }
 
     private func backspace() {
-        let p = selected >= 0 ? selected + 1 : pos
-        selected = -1
-        guard p > 0 else { return }
-        digits[p - 1] = ""
-        pos = p - 1
+        if !digits[current].isEmpty {
+            digits[current] = ""
+        } else if current > 0 {
+            current -= 1
+            digits[current] = ""
+        }
     }
 }
 
