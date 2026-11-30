@@ -163,7 +163,7 @@ struct SignInView: View {
         if let look {
             if look.pets.isEmpty {
                 Card {
-                    Text("No KareySharey account uses that email. Check the spelling, or start KareySharey for your pet below.")
+                    Text("No KareySharey account uses that email. Check the spelling.")
                         .font(.subheadline)
                         .foregroundStyle(Theme.sub)
                 }
