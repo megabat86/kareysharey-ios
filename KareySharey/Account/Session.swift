@@ -71,6 +71,18 @@ final class Session: ObservableObject {
         adopt(token: reply.token, slug: reply.slug ?? pet.slug, petName: pet.name)
     }
 
+    /// Signed in again on this phone (asked for before deleting): keep the new sign-in and end the one it replaces.
+    func renew(token new: String, slug: String) async {
+        let old = token
+        adopt(token: new, slug: slug, petName: nil)
+        if let old, old != new { _ = try? await API.signOut(token: old) }
+    }
+
+    /// The account, or the sign-in, is gone on the server: forget it here and show sign-in.
+    func forget() {
+        clear()
+    }
+
     func signOut() async {
         if let token { _ = try? await API.signOut(token: token) }
         clear()

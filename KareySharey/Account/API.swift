@@ -38,6 +38,43 @@ struct AppleReply: Codable {
     let name: String?
 }
 
+/// What Account › Sign-in & security shows: every device signed in, the password and Apple, and which pets can be deleted.
+struct SecurityReply: Codable {
+    struct Apple: Codable {
+        let linked: Bool
+        let email: String?
+        let hidden: Bool?
+    }
+    struct Pet: Codable, Identifiable {
+        let name: String
+        let slug: String
+        let current: Bool
+        let locked: Bool
+        var id: String { slug }
+    }
+    struct Device: Codable, Identifiable {
+        let id: String
+        let pet: String
+        let method: String?
+        let device: String?
+        let signedInAt: Double?    // milliseconds since 1970
+        let lastUsedAt: Double?
+        let current: Bool
+    }
+    let apple: Apple
+    let pets: [Pet]
+    let hasPassword: Bool
+    let sessions: [Device]
+}
+
+struct DeleteReply: Codable {
+    struct Next: Codable {
+        let slug: String
+        let token: String
+    }
+    let next: Next?                // the pet the account opens on after one of several is deleted
+}
+
 struct APIError: LocalizedError {
     let message: String
     let code: String?
@@ -153,5 +190,37 @@ enum API {
 
     static func signOut(token: String) async throws -> OkReply {
         try await send("POST", "/api/owner/signout", body: [:], token: token)
+    }
+
+    // MARK: Sign-in & security
+
+    static func security(token: String) async throws -> SecurityReply {
+        try await send("GET", "/api/owner/sessions", token: token)
+    }
+
+    static func revokeSession(id: String, token: String) async throws -> OkReply {
+        try await send("DELETE", "/api/owner/sessions/\(id)", token: token)
+    }
+
+    static func signOutOthers(token: String) async throws -> OkReply {
+        try await send("POST", "/api/owner/signout-all", body: ["keepThis": true], token: token)
+    }
+
+    static func changePassword(current: String, next: String, token: String) async throws -> OkReply {
+        try await send("POST", "/api/owner/password", body: ["current": current, "next": next], token: token)
+    }
+
+    static func appleLink(idToken: String, code: String?, token: String) async throws -> OkReply {
+        var body: [String: Any] = ["idToken": idToken]
+        if let code { body["code"] = code }
+        return try await send("POST", "/api/owner/apple/link", body: body, token: token)
+    }
+
+    static func appleUnlink(token: String) async throws -> OkReply {
+        try await send("DELETE", "/api/owner/apple/link", token: token)
+    }
+
+    static func delete(scope: String, token: String) async throws -> DeleteReply {
+        try await send("POST", "/api/owner/delete", body: ["scope": scope, "confirm": true], token: token)
     }
 }

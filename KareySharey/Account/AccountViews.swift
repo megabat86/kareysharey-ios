@@ -66,6 +66,30 @@ struct AccountSheet: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.alert)
                     }
+                    NavigationLink {
+                        SecurityView(closeSheet: { dismiss() })
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Sign-in & security")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(Theme.ink)
+                                Text("Devices, password, Sign in with Apple, delete")
+                                    .font(.footnote)
+                                    .foregroundStyle(Theme.sub)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.bold))
+                                .foregroundStyle(Theme.sub)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.card)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.line, lineWidth: 1))
+                    }
+                    .disabled(busy)
                     Button {
                         busy = true
                         Task {

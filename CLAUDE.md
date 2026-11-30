@@ -9,7 +9,7 @@ Native SwiftUI app, iOS 17+, iPhone only. Bundle ID `com.kareysharey.app`.
 - The app is free and launches with no in-app purchases.
 - Design source: the design canvas and feature spec on claude.ai (see Cole's register). Palette lives in `KareySharey/Theme.swift`: cloud blue ground, warm yellow buttons.
 - Karen is she/her, always.
-- Current state (11/29/26): real sign-in (`KareySharey/Account/`: Apple, email → pet pills → password or six-box text code), token in the Keychain, Face ID on reopen, account sheet with pet switch and sign out. The tabs still show sample data. Starting a new pet works too (`SignUpView`: live address, inbox and existing-email checks; Apple-started accounts pass the ticket). Not built in the app yet: Sign-in & security (devices, password, Apple link) and delete. Upcoming logs a dose through a confirm sheet (time, amount) and can add a medication.
+- Current state (11/29/26): real sign-in (`KareySharey/Account/`: Apple, email → pet pills → password or six-box text code), token in the Keychain, Face ID on reopen, account sheet with pet switch and sign out. The tabs still show sample data. Starting a new pet works too (`SignUpView`: live address, inbox and existing-email checks; Apple-started accounts pass the ticket). Account › Sign-in & security (`SecurityView.swift`) has devices, password, Apple link and delete, with a sign-in-again sheet (`ReauthSheet`) when the Worker answers `code:"reauth"`. Upcoming logs a dose through a confirm sheet (time, amount) and can add a medication.
 
 ## Sign-in (Cole's rulings 11/28–29/26; the server side is built in the KareySharey Worker)
 
