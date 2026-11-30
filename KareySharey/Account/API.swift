@@ -24,6 +24,8 @@ struct CodeSentReply: Codable { let sentTo: String }
 struct ForgotReply: Codable { let sentTo: String }
 struct AppleStartReply: Codable { let nonce: String }
 struct OkReply: Codable { let ok: Bool? }
+struct AvailableReply: Codable { let available: Bool }
+struct SignupReply: Codable { let slug: String; let token: String? }
 
 struct AppleReply: Codable {
     let status: String             // "ok" or "unlinked"
@@ -33,6 +35,7 @@ struct AppleReply: Codable {
     let appleTicket: String?
     let appleEmail: String?
     let privateEmail: Bool?
+    let name: String?
 }
 
 struct APIError: LocalizedError {
@@ -126,6 +129,18 @@ enum API {
             body["name"] = ["firstName": firstName ?? "", "lastName": lastName ?? ""]
         }
         return try await send("POST", "/api/public/apple", body: body)
+    }
+
+    static func signup(_ body: [String: Any]) async throws -> SignupReply {
+        try await send("POST", "/api/public/signup", body: body)
+    }
+
+    static func slugCheck(_ slug: String) async throws -> AvailableReply {
+        try await send("GET", "/api/public/slug-check?slug=\(slug)")
+    }
+
+    static func aliasCheck(_ alias: String) async throws -> AvailableReply {
+        try await send("GET", "/api/public/alias-check?alias=\(alias)")
     }
 
     static func family(token: String) async throws -> PetsReply {

@@ -70,6 +70,7 @@ struct Screen<Content: View>: View {
                 }
                 .sheet(isPresented: $showAccount) {
                     AccountSheet()
+                        .environmentObject(session)
                 }
         }
     }

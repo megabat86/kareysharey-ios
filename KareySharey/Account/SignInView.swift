@@ -19,8 +19,13 @@ struct SignInView: View {
     @State private var busy: String?
     @State private var error: String?
     @State private var notice: String?
+    @State private var showSignUp = false
 
     private var appleTicket: String? { apple?.status == "unlinked" ? apple?.appleTicket : nil }
+    private var appleSeed: AppleSeed? {
+        guard let apple, apple.status == "unlinked", let ticket = apple.appleTicket else { return nil }
+        return AppleSeed(ticket: ticket, email: apple.privateEmail == true ? "" : (apple.appleEmail ?? ""), name: apple.name ?? "")
+    }
     private var codesPaused: Bool { (codeLockedUntil ?? .distantPast) > Date() }
 
     var body: some View {
@@ -71,6 +76,9 @@ struct SignInView: View {
                                 Text("Sign in once below with your KareySharey email to connect it. After that, Apple is all you need.")
                                     .font(.subheadline)
                                     .foregroundStyle(Theme.sub)
+                                Button("New here? Start KareySharey for your pet with Apple") { showSignUp = true }
+                                    .font(.subheadline.weight(.bold))
+                                    .padding(.top, 2)
                             }
                         }
                     } else {
@@ -81,6 +89,13 @@ struct SignInView: View {
                         }
                     }
                     emailSection
+                }
+
+                if apple == nil {
+                    Button("New here? Start KareySharey for your pet") { showSignUp = true }
+                        .font(.subheadline.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 4)
                 }
 
                 if let error {
@@ -110,6 +125,15 @@ struct SignInView: View {
         .background(Theme.ground.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
         .task { await keepNonceFresh() }
+        .sheet(isPresented: $showSignUp) {
+            SignUpView(apple: appleSeed) { existing in
+                showSignUp = false
+                email = existing
+                lookup(existing)
+                notice = "An account already exists for \(existing). Pick your pet and sign in."
+            }
+            .environmentObject(session)
+        }
     }
 
     // MARK: Email, pets, password, text code
@@ -232,8 +256,8 @@ struct SignInView: View {
         (look?.pets ?? apple?.pets ?? []).first(where: { $0.slug == slug })?.name
     }
 
-    private func lookup() {
-        let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func lookup(_ given: String? = nil) {
+        let address = (given ?? email).trimmingCharacters(in: .whitespacesAndNewlines)
         guard address.contains("@") else { return }
         run("lookup") {
             let reply = try await API.lookup(email: address)
@@ -410,7 +434,7 @@ struct FieldLabel: View {
     }
 }
 
-private extension View {
+extension View {
     func fieldStyle() -> some View {
         self
             .padding(.horizontal, 12)
