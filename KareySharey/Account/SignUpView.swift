@@ -7,15 +7,43 @@ struct AppleSeed {
     let name: String
 }
 
-/// Start KareySharey for a pet: the same form as the website. The address and the pet's inbox are suggested
-/// from the name and birthday and checked as they're typed, and an email that already has an account goes
-/// back to sign-in instead.
+/// The signup form as its own sheet (the "New here?" link, and Apple IDs that aren't on an account yet).
 struct SignUpView: View {
     let apple: AppleSeed?
     let onExistingAccount: (String) -> Void
 
-    @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                SignUpForm(apple: apple, fixedEmail: nil, onExistingAccount: onExistingAccount) { dismiss() }
+                    .padding(16)
+            }
+            .background(Theme.ground)
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Start KareySharey")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+/// Start KareySharey for a pet: the same form as the website. The address and the pet's inbox are suggested
+/// from the name and birthday and checked as they're typed. On the sign-in screen it appears under an email
+/// that has no account (`fixedEmail`, the email typed there); in its own sheet it asks for the email, and one
+/// that already has an account goes back to sign-in instead.
+struct SignUpForm: View {
+    let apple: AppleSeed?
+    let fixedEmail: String?
+    let onExistingAccount: (String) -> Void
+    let onDone: () -> Void
+
+    @EnvironmentObject private var session: Session
 
     @State private var name = ""
     @State private var species = "Dog"
@@ -38,14 +66,16 @@ struct SignUpView: View {
 
     private static let sexes = ["", "Female (spayed)", "Female (intact)", "Male (neutered)", "Male (intact)"]
 
-    init(apple: AppleSeed?, onExistingAccount: @escaping (String) -> Void) {
+    init(apple: AppleSeed?, fixedEmail: String?, onExistingAccount: @escaping (String) -> Void, onDone: @escaping () -> Void) {
         self.apple = apple
+        self.fixedEmail = fixedEmail
         self.onExistingAccount = onExistingAccount
+        self.onDone = onDone
         _ownerName = State(initialValue: apple?.name ?? "")
         _ownerEmail = State(initialValue: apple?.email ?? "")
     }
 
-    private var cleanEmail: String { ownerEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+    private var cleanEmail: String { (fixedEmail ?? ownerEmail).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
     private var emailOK: Bool {
         let parts = cleanEmail.split(separator: "@")
         return parts.count == 2 && parts[1].contains(".") && !cleanEmail.contains(" ")
@@ -57,8 +87,6 @@ struct SignUpView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if apple != nil {
                         Card {
@@ -82,7 +110,7 @@ struct SignUpView: View {
                         }
                         labeled("Sex") {
                             Picker("Sex", selection: $sex) {
-                                ForEach(SignUpView.sexes, id: \.self) { Text($0.isEmpty ? "Not set" : $0).tag($0) }
+                                ForEach(SignUpForm.sexes, id: \.self) { Text($0.isEmpty ? "Not set" : $0).tag($0) }
                             }
                             .pickerStyle(.menu)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -101,16 +129,21 @@ struct SignUpView: View {
                     labeled("Your name") {
                         TextField("", text: $ownerName).textContentType(.name).textInputAutocapitalization(.words).fieldStyle()
                     }
-                    labeled("Your email") {
-                        TextField("you@example.com", text: $ownerEmail)
-                            .textContentType(.emailAddress)
-                            .keyboardType(.emailAddress)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .fieldStyle()
+                    if fixedEmail == nil {
+                        labeled("Your email") {
+                            TextField("you@example.com", text: $ownerEmail)
+                                .textContentType(.emailAddress)
+                                .keyboardType(.emailAddress)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .fieldStyle()
+                        }
                     }
                     if emailTaken {
-                        hint("An account already exists for this email. Taking you to sign in…", color: Theme.alert)
+                        hint(fixedEmail == nil ? "An account already exists for this email. Taking you to sign in…"
+                             : "An account already exists for \(cleanEmail). Tap Continue above to sign in.", color: Theme.alert)
+                    } else if fixedEmail != nil {
+                        hint("You'll sign in with \(cleanEmail). No mailing lists, no marketing, ever.", color: Theme.sub)
                     } else {
                         hint("You'll sign in with this email. No mailing lists, no marketing, ever.", color: Theme.sub)
                     }
@@ -128,7 +161,7 @@ struct SignUpView: View {
                     labeled("\(name.isEmpty ? "Your pet" : name)'s address") {
                         HStack(spacing: 4) {
                             Text("kareysharey.com/").font(.subheadline.weight(.bold)).foregroundStyle(Theme.sub)
-                            TextField("", text: Binding(get: { slug }, set: { slugTouched = true; slug = SignUpView.clean($0) }))
+                            TextField("", text: Binding(get: { slug }, set: { slugTouched = true; slug = SignUpForm.clean($0) }))
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .fieldStyle()
@@ -138,7 +171,7 @@ struct SignUpView: View {
 
                     labeled("A private inbox: email records there and they import by themselves") {
                         HStack(spacing: 4) {
-                            TextField("", text: Binding(get: { alias }, set: { aliasTouched = true; alias = SignUpView.clean($0) }))
+                            TextField("", text: Binding(get: { alias }, set: { aliasTouched = true; alias = SignUpForm.clean($0) }))
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .fieldStyle()
@@ -160,23 +193,11 @@ struct SignUpView: View {
                         create()
                     }
                 }
-                .padding(16)
-            }
-            .background(Theme.ground)
-            .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Start KareySharey")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
-            .onChange(of: name) { _, _ in suggest() }
-            .onChange(of: dob) { _, _ in suggest() }
-            .task(id: slug) { await checkSlug() }
-            .task(id: alias) { await checkAlias() }
-            .task(id: cleanEmail) { await checkEmail() }
-        }
+                .onChange(of: name) { _, _ in suggest() }
+                .onChange(of: dob) { _, _ in suggest() }
+                .task(id: slug) { await checkSlug() }
+                .task(id: alias) { await checkAlias() }
+                .task(id: cleanEmail) { await checkEmail() }
     }
 
     // MARK: Pieces
@@ -216,8 +237,8 @@ struct SignUpView: View {
     private func suggest() {
         let base = String(name.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) })
         guard !base.isEmpty else { return }
-        if !slugTouched { slug = SignUpView.clean(base + SignUpView.stamp(dob, "MMddyy")) }
-        if !aliasTouched { alias = SignUpView.clean(base + SignUpView.stamp(dob, "MMyy")) }
+        if !slugTouched { slug = SignUpForm.clean(base + SignUpForm.stamp(dob, "MMddyy")) }
+        if !aliasTouched { alias = SignUpForm.clean(base + SignUpForm.stamp(dob, "MMyy")) }
     }
 
     private func pause(_ ms: UInt64) async -> Bool {
@@ -242,7 +263,7 @@ struct SignUpView: View {
         guard emailOK, await pause(600) else { return }
         guard let reply = try? await API.lookup(email: cleanEmail), !Task.isCancelled, !reply.pets.isEmpty else { return }
         emailTaken = true
-        guard await pause(900) else { return }
+        guard fixedEmail == nil, await pause(900) else { return }   // on the sign-in screen, Continue does the switch
         onExistingAccount(cleanEmail)
     }
 
@@ -258,7 +279,7 @@ struct SignUpView: View {
             "species": species,
             "breed": breed.trimmingCharacters(in: .whitespaces),
             "sex": sex,
-            "dob": SignUpView.stamp(dob, "yyyy-MM-dd"),
+            "dob": SignUpForm.stamp(dob, "yyyy-MM-dd"),
             "ownerName": ownerName.trimmingCharacters(in: .whitespaces),
             "ownerEmail": cleanEmail,
             "password": password,
@@ -275,7 +296,7 @@ struct SignUpView: View {
                     let signIn = try await API.login(pet: made.slug, password: password, appleTicket: nil)
                     session.adopt(token: signIn.token, slug: signIn.slug ?? made.slug, petName: petName)
                 }
-                dismiss()
+                onDone()
             } catch let e as APIError {
                 error = e.message
             } catch {

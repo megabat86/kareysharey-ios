@@ -91,7 +91,7 @@ struct SignInView: View {
                     emailSection
                 }
 
-                if apple == nil {
+                if apple == nil && look?.pets.isEmpty != true {
                     Button("New here? Start KareySharey for your pet") { showSignUp = true }
                         .font(.subheadline.weight(.bold))
                         .frame(maxWidth: .infinity)
@@ -149,7 +149,10 @@ struct SignInView: View {
                     .autocorrectionDisabled()
                     .submitLabel(.continue)
                     .onSubmit { lookup() }
-                    .onChange(of: email) { _, _ in look = nil; pick = nil; codeSentTo = nil }
+                    .onChange(of: email) { _, _ in
+                        // a signup form that's open stays while the email is fixed; Continue looks it up again
+                        if look?.pets.isEmpty == false { look = nil; pick = nil; codeSentTo = nil }
+                    }
                     .fieldStyle()
                 PrimaryButton(title: busy == "lookup" ? "…" : "Continue", disabled: !email.contains("@") || busy != nil, compact: true) {
                     lookup()
@@ -160,11 +163,13 @@ struct SignInView: View {
         if let look {
             if look.pets.isEmpty {
                 Card {
-                    Text("No KareySharey account uses that email. Check the spelling.")
+                    Text("No KareySharey account uses that email. Check the spelling, or start KareySharey for your pet below.")
                         .font(.subheadline)
                         .foregroundStyle(Theme.sub)
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
+                SignUpForm(apple: appleSeed, fixedEmail: email, onExistingAccount: { _ in }, onDone: {})
+                    .transition(.move(edge: .top).combined(with: .opacity))
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     FieldLabel(look.pets.count > 1 ? "Which pet?" : "Your pet")
