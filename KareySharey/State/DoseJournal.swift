@@ -50,6 +50,19 @@ struct DoseJournal: Codable {
         return nil
     }
 
+    /// Stage the whole group in a value copy. A bad row leaves the live journal untouched.
+    mutating func addGroup(_ meds: [Medication], at time: Date, now: Date) -> String? {
+        guard !meds.isEmpty else { return "Select at least one medication." }
+        var staged = self
+        for med in meds {
+            if let issue = staged.add(med, at: time, now: now) {
+                return "\(med.name) · \(issue)"
+            }
+        }
+        self = staged
+        return nil
+    }
+
     mutating func reconcile(_ fresh: UpcomingSnapshot) throws {
         guard fresh.pet.id == petID else { throw KareyAPIError.invalidResponse }
         cached = fresh

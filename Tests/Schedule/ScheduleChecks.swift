@@ -21,6 +21,38 @@ struct ScheduleChecks {
         precondition(agenda.groups.map(\.id) == [.overdue, .next, .later, .unknown, .asNeeded])
         precondition(agenda.groups[1].medications.map(\.id) == ["2", "3"])
         precondition(agenda.groups.flatMap(\.medications).count == 7)
+        let batch = DoseBatch(snapshot: fresh, now: now, calendar: .current, pending: [],
+                              failed: [], snoozed: [:], stale: false)
+        precondition(batch.suggested == ["1", "2", "3", "4"])
+        var ids = batch.suggested
+        ids.remove("2")
+        ids.insert("5")
+        let picked = batch.available.filter { ids.contains($0.id) }
+        precondition(picked.map(\.id) == ["1", "3", "4", "5"])
+        precondition(batch.available.map(\.id).contains("7") && !batch.available.map(\.id).contains("6"))
+        precondition(batch.caution(meds[4], at: now) != nil)
+        let limited = DoseBatch(snapshot: fresh, now: now, calendar: .current, pending: ["1"],
+                                failed: ["2"], snoozed: ["3": now.addingTimeInterval(60)], stale: false)
+        precondition(limited.suggested == ["4"] && limited.available.count == 4)
+        precondition(DoseBatch(snapshot: fresh, now: now, calendar: .current, pending: [],
+                               failed: [], snoozed: [:], stale: true).suggested.isEmpty)
+        var group = DoseJournal(petID: pet.id, cached: fresh)
+        precondition(group.addGroup([], at: now, now: now) != nil)
+        precondition(group.addGroup([meds[0], meds[0]], at: now, now: now) != nil)
+        precondition(group.entries.isEmpty)
+        precondition(group.addGroup(picked, at: now, now: now) == nil)
+        precondition(Set(group.entries.map(\.id)).count == 4 && group.pending["2"] == nil)
+        precondition(group.entries.allSatisfy { $0.givenAt == now })
+        precondition(group.addGroup([meds[1], meds[3]], at: now, now: now) != nil)
+        precondition(group.entries.count == 4 && group.pending["2"] == nil)
+        precondition(!batch.changes(in: fresh, selected: ids, pending: ["2"]))
+        precondition(batch.changes(in: fresh, selected: ids, pending: ["3"]))
+        precondition(batch.changes(in: snapshot(Array(meds.dropFirst())), selected: ids, pending: []))
+        let sms = Dose(id: "sms", medicationID: "3", name: "Example 3", givenAt: now.addingTimeInterval(-15), loggedAt: now)
+        precondition(batch.changes(in: snapshot(meds, [sms]), selected: ids, pending: []))
+        try group.reconcile(snapshot(meds, [sms]))
+        precondition(group.failed == ["3"] && group.entries.count == 4)
+        print("Passed selection, extras, time, offline group, atomic rollback and SMS conflict checks")
         var plan = ReminderPlan()
         plan.update(from: fresh, excluding: [])
         plan.automatic = true

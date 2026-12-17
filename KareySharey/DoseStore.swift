@@ -42,11 +42,15 @@ final class DoseStore: ObservableObject {
     }
 
     func record(_ med: Medication, at time: Date) -> String? {
+        recordGroup([med], at: time)
+    }
+
+    func recordGroup(_ meds: [Medication], at time: Date) -> String? {
         guard let token = credential, active(token), var next = journal else { return "Unlock and refresh first." }
-        if let error = next.add(med, at: time, now: Date()) { return error }
+        if let error = next.addGroup(meds, at: time, now: Date()) { return error }
         do { try save(next) }
         catch { return "Couldn’t save on this phone. No entry was sent." }
-        DoseReminders.shared.cancel(id: med.id)
+        for med in meds { DoseReminders.shared.cancel(id: med.id) }
         Task { await refresh() }
         return nil
     }

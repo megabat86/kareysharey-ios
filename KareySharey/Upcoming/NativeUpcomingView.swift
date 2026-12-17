@@ -16,7 +16,7 @@ extension Medication {
     }
 }
 
-private enum DoseTheme {
+enum DoseTheme {
     static let canvas = adaptive(0xE9F1F8, 0x101C29)
     static let paper = adaptive(0xFFFFFF, 0x1D3044)
     static let ink = adaptive(0x20354A, 0xF4F8FC)
@@ -37,7 +37,7 @@ private enum DoseTheme {
     }
 }
 
-private enum TimeLabel {
+enum TimeLabel {
     /// Include the day whenever a clock alone could point to the wrong dose.
     static func stamp(_ date: Date, now: Date, calendar: Calendar, today: Bool = false) -> String {
         let time = date.formatted(date: .omitted, time: .shortened)
@@ -66,6 +66,7 @@ struct NativeUpcomingView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var showingHistory = false
+    @State private var batch: DoseBatch?
 
     init(snapshot: UpcomingSnapshot, pending: [String: Date] = [:], failed: Set<String> = [],
          snoozed: [String: Date] = [:], isStale: Bool = false,
@@ -99,11 +100,16 @@ struct NativeUpcomingView: View {
         .sheet(isPresented: $showingHistory) {
             DoseHistory(snapshot: snapshot)
         }
+        .sheet(item: $batch) { draft in
+            GroupDoseReview(batch: draft)
+        }
     }
 
     private func page(at now: Date) -> some View {
         let agenda = UpcomingAgenda(snapshot: snapshot, now: now, calendar: calendar,
                                     pending: pendingIDs, failed: failed)
+        let draft = DoseBatch(snapshot: snapshot, now: now, calendar: calendar, pending: pendingIDs,
+                              failed: failed, snoozed: snoozed, stale: isStale)
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 heading(now)
@@ -111,6 +117,9 @@ struct NativeUpcomingView: View {
                     Label("Saved schedule from \(TimeLabel.stamp(snapshot.fetchedAt, now: now, calendar: calendar, today: true)). Pull down to refresh.",
                           systemImage: "arrow.triangle.2.circlepath")
                         .font(.subheadline.weight(.semibold)).foregroundStyle(DoseTheme.amber)
+                }
+                if draft.available.count > 1 {
+                    groupButton(draft)
                 }
                 if agenda.groups.isEmpty {
                     ContentUnavailableView("No active medications", systemImage: "pills",
@@ -135,6 +144,31 @@ struct NativeUpcomingView: View {
         .background(DoseTheme.canvas.ignoresSafeArea())
         .foregroundStyle(DoseTheme.ink)
         .refreshable { await onRefresh() }
+    }
+
+    private func groupButton(_ draft: DoseBatch) -> some View {
+        let n = draft.suggested.count
+        return Button {
+            batch = draft
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "checklist")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(n > 1 ? "Log all \(n) doses" : "Log multiple doses")
+                        .font(.headline)
+                    Text("Choose which to include or add another")
+                        .font(.footnote)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.subheadline.bold())
+            }
+            .foregroundStyle(DoseTheme.navy)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background(DoseTheme.butter, in: RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Review the selection and time before saving")
+        .accessibilityIdentifier("upcoming.group")
     }
 
     private func heading(_ date: Date) -> some View {

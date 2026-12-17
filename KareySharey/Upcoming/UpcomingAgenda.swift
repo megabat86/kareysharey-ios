@@ -69,3 +69,53 @@ struct UpcomingAgenda {
         appointments = snapshot.appointments.filter { $0.date >= minuteStart }.sorted { $0.date < $1.date }
     }
 }
+
+/// The window matches Doses. It suggests entries for recordkeeping only.
+/// A draft freezes its starting set so an SMS, timer or refresh never checks a new row.
+struct DoseBatch: Identifiable {
+    let id = UUID()
+    let snapshot: UpcomingSnapshot
+    let available: [Medication]
+    let suggested: Set<String>
+
+    init(snapshot: UpcomingSnapshot, now: Date, calendar: Calendar, pending: Set<String>,
+         failed: Set<String>, snoozed: [String: Date], stale: Bool) {
+        self.snapshot = snapshot
+        let agenda = UpcomingAgenda(snapshot: snapshot, now: now, calendar: calendar,
+                                    pending: pending, failed: failed)
+        available = agenda.groups.filter {
+            [.overdue, .next, .later, .asNeeded].contains($0.id)
+        }.flatMap(\.medications)
+        suggested = Set(available.compactMap { med -> String? in
+            guard !stale, !med.asNeeded, let due = med.nextDue,
+                  abs(due.timeIntervalSince(now)) <= 3600,
+                  (snoozed[med.id] ?? .distantPast) <= now,
+                  now.timeIntervalSince(agenda.mostRecent[med.id] ?? .distantPast) >= 3600
+            else { return nil }
+            return med.id
+        })
+    }
+
+    func changes(in current: UpcomingSnapshot?, selected: Set<String>, pending: Set<String>) -> Bool {
+        guard let current, current.pet.id == snapshot.pet.id, selected.isDisjoint(with: pending),
+              selected.isSubset(of: Set(available.map(\.id))) else { return true }
+        for med in available where selected.contains(med.id) {
+            guard current.medications.contains(med) else { return true }
+            let previous = snapshot.doses.filter { $0.medicationID == med.id }
+            let latest = current.doses.filter { $0.medicationID == med.id }
+            if Set(previous) != Set(latest) { return true }
+        }
+        return false
+    }
+
+    func caution(_ med: Medication, at date: Date) -> String? {
+        let history = snapshot.doses.filter { $0.medicationID == med.id }.map(\.givenAt)
+            + [med.lastDose].compactMap { $0 }
+        if history.contains(where: { abs($0.timeIntervalSince(date)) < 3600 }) {
+            return "Another entry is within an hour. Check for a duplicate."
+        }
+        if let latest = history.max(), date < latest { return "A newer dose is already on record." }
+        if let due = med.nextDue, date < due { return "Earlier than scheduled" }
+        return nil
+    }
+}
