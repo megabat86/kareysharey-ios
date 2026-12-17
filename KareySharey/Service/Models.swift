@@ -6,6 +6,38 @@ struct Pet: Identifiable, Codable, Hashable, Sendable {
     let slug: String
 }
 
+/// A record of what was given, independent of the label strength and the usual dose.
+struct DoseDetails: Codable, Hashable, Sendable {
+    let amount: Double?
+    let unit: String?
+    let route: String?
+
+    var valid: Bool {
+        func label(_ text: String?, limit: Int) -> Bool {
+            guard let text else { return true }
+            return !text.isEmpty && text.utf16.count <= limit &&
+                text.trimmingCharacters(in: .whitespacesAndNewlines) == text &&
+                text.rangeOfCharacter(from: .controlCharacters) == nil
+        }
+        return (amount == nil) == (unit == nil) &&
+            (amount.map { $0.isFinite && $0 > 0 && $0 <= 1_000_000 } ?? true) &&
+            label(unit, limit: 16) && label(route, limit: 80)
+    }
+
+    var summary: String {
+        var parts: [String] = []
+        if let amount, let unit {
+            parts.append(amount.formatted(.number.precision(.significantDigits(1...15))) + " " + unit)
+        }
+        if let route { parts.append(route) }
+        return parts.joined(separator: " · ")
+    }
+
+    var fields: [String: String] {
+        ["amount": amount.map { String($0) } ?? "", "unit": unit ?? "", "route": route ?? ""]
+    }
+}
+
 struct Medication: Identifiable, Codable, Hashable, Sendable {
     let id: String
     let name: String
@@ -18,6 +50,14 @@ struct Medication: Identifiable, Codable, Hashable, Sendable {
     let lastDose: Date?
     /// A server-provided schedule only. Missing dates must not be synthesized by the app.
     let nextDue: Date?
+    // Optional fields keep previously saved offline entries readable.
+    var paused: Bool? = nil
+    var isPaused: Bool { paused == true }
+    var usual: DoseDetails? = nil
+    var revision: String? = nil
+    var scheduleSource: String? = nil
+    var defaultSaved: Bool? = nil
+    var hasDefault: Bool { defaultSaved == true }
 }
 
 struct Dose: Identifiable, Codable, Hashable, Sendable {
@@ -26,6 +66,9 @@ struct Dose: Identifiable, Codable, Hashable, Sendable {
     let name: String
     let givenAt: Date
     let loggedAt: Date
+    var details: DoseDetails? = nil
+    var clientKey: String? = nil
+    var source: String? = nil
 }
 
 struct Appointment: Identifiable, Codable, Hashable, Sendable {
@@ -42,6 +85,7 @@ struct UpcomingSnapshot: Codable, Hashable, Sendable {
     /// The current owner API has no structured appointments feed.
     let appointments: [Appointment]
     let fetchedAt: Date
+    var units: [String]? = nil
 }
 
 struct DoseReceipt: Codable, Hashable, Sendable {

@@ -13,3 +13,11 @@ There is no Xcode project in the repo. `project.yml` describes it and XcodeGen c
 Codemagic builds on every run of the `ios-testflight` workflow (`codemagic.yaml`) and uploads the result to TestFlight. Signing files are kept in Codemagic, not here.
 
 To build on a Mac: install XcodeGen (`brew install xcodegen`), run `xcodegen generate`, and open `KareySharey.xcodeproj`.
+
+## Review and export
+
+Upcoming reads the signed-in pet’s linked reminder state and all recorded administrations. The product strength, usual dose and amount actually given are separate values. A schedule edit requires a connection. A new administration can wait in the protected device journal until both its key and details have been verified.
+
+History opens as a table in portrait or a scrollable timeline in landscape. Export builds a PDF on this device. A user can save it to Files, share it or review it in Mail. The report uses confirmed history and labels missing amounts.
+
+Records and the emergency card use the signed-in pet’s owner data. Factory respects gallery privacy filtering. Calculators run the original online tools in isolated in-app views, without sharing the owner token.

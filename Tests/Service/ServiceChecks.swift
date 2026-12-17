@@ -64,7 +64,7 @@ private struct ServiceChecks {
         precondition(meds.dropFirst().allSatisfy { $0.nextDue == nil })
         let requests = await stub.history()
         precondition(requests.count == 1)
-        precondition(requests[0].url?.absoluteString == "https://kareysharey.com/api/owner/meds/log?days=30&schedule=1")
+        precondition(requests[0].url?.absoluteString == "https://kareysharey.com/api/owner/meds/log?days=all&schedule=1")
         precondition(requests[0].httpMethod == "GET")
         precondition(requests[0].value(forHTTPHeaderField: "X-Owner-Token") == token)
         precondition(requests[0].value(forHTTPHeaderField: "X-KS-Client") == "ios")

@@ -5,6 +5,7 @@ struct RootView: View {
     @EnvironmentObject private var session: Session
     @Environment(\.scenePhase) private var phase
     @StateObject private var doses = DoseStore()
+    @StateObject private var emergency = ERCardCache()
     @ObservedObject private var reminders = DoseReminders.shared
     @State private var tab = 1
     @State private var groupReview: DoseBatch?
@@ -29,6 +30,7 @@ struct RootView: View {
             GroupDoseReview(batch: batch).environmentObject(doses)
         }
         .environmentObject(doses)
+        .environmentObject(emergency)
         .task(id: phase) {
             guard phase == .active else { return }
             await doses.start(session)
@@ -109,43 +111,12 @@ struct Screen<Content: View>: View {
                     }
                 }
                 .sheet(isPresented: $showER) {
-                    PlaceholderSheet(
-                        title: "ER card",
-                        message: "Open KareySharey on the web to view this pet’s emergency card."
-                    )
+                    ERCardView()
                 }
                 .sheet(isPresented: $showAccount) {
                     AccountSheet()
                         .environmentObject(session)
                 }
-        }
-    }
-}
-
-struct PlaceholderSheet: View {
-    let title: String
-    let message: String
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(message)
-                    .foregroundStyle(Theme.sub)
-                Link("Open KareySharey", destination: URL(string: "https://kareysharey.com")!)
-                Spacer()
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.ground)
-            .navigationTitle(title)
-                .navigationBarTitleDisplayMode(title.isEmpty ? .inline : .large)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close") { dismiss() }
-                }
-            }
         }
     }
 }

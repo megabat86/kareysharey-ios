@@ -61,7 +61,7 @@ struct ReminderPlan: Codable, Equatable {
     }
 
     private func excluded(_ med: Medication, excluding: Set<String>) -> Bool {
-        med.asNeeded || med.id.isEmpty || excluding.contains(med.id)
+        med.isPaused || med.asNeeded || med.id.isEmpty || excluding.contains(med.id)
     }
 
     mutating func remove(id: String) { entries[id] = nil }

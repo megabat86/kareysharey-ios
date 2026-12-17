@@ -2,17 +2,81 @@ import SwiftUI
 import UIKit
 
 extension Medication {
-    /// Strength describes the product. The recorded quantity may be a fraction
-    /// of a unit. Keep those facts separate and never calculate a new amount.
+    /// Strength and a user-set default describe this medication. Neither says what was given.
     var productDetails: String {
         var parts: [String] = []
-        if !presentation.isEmpty { parts.append(presentation) }
-        if !strength.isEmpty { parts.append("Strength \(strength)") }
-        if let perDose {
-            let quantity = perDose.formatted(.number.precision(.significantDigits(1...15)))
-            parts.append("\(quantity) per dose")
+        if !productLabel.isEmpty { parts.append(productLabel) }
+        if isPaused { parts.append("Schedule off") }
+        else if asNeeded { parts.append("As needed") }
+        else if let hours = intervalHours {
+            let minutes = hours * 60
+            if hours > 0, hours < 24 * 365, abs(minutes.rounded() - minutes) < 0.00001, minutes.rounded() > 0 {
+                let n = Int(minutes.rounded())
+                let frequency = [n >= 60 ? "\(n / 60) hr" : nil, n % 60 > 0 ? "\(n % 60) min" : nil]
+                    .compactMap { $0 }.joined(separator: " ")
+                parts.append("Every " + frequency)
+            } else {
+                parts.append("Every " + DoseDraft.display(hours) + " hr")
+            }
         }
+        if hasDefault, let usual, !usual.summary.isEmpty { parts.append("Usual " + usual.summary) }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Never match an older dose's amount to a newer time from a tracker or another device.
+private struct RecentAdministrations {
+    private var latest: [String: Dose] = [:]
+    init(_ doses: [Dose]) {
+        for dose in doses {
+            if let old = latest[dose.medicationID],
+               old.givenAt > dose.givenAt || (old.givenAt == dose.givenAt && old.loggedAt >= dose.loggedAt) {
+                continue
+            }
+            latest[dose.medicationID] = dose
+        }
+    }
+
+    func details(for id: String, at date: Date) -> DoseDetails? {
+        guard let dose = latest[id], dose.givenAt == date else { return nil }
+        return dose.details
+    }
+}
+
+enum AdministrationLabel {
+    static func actual(_ details: DoseDetails?) -> String {
+        guard let details, details.valid else { return "Amount not recorded" }
+        if details.amount != nil { return details.summary }
+        return ["Amount not recorded", details.route].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func elapsed(_ interval: TimeInterval) -> String {
+        let seconds = Int(max(0, interval))
+        let days = seconds / 86400
+        let hours = (days >= 2 ? seconds % 86400 : seconds) / 3600
+        let clock = String(format: "%02d:%02d:%02d", hours, (seconds / 60) % 60, seconds % 60)
+        return days >= 2 ? "\(days)d " + clock : clock
+    }
+
+    /// Durations use actual seconds, including when clocks cross midnight or change for DST.
+    static func duration(_ interval: TimeInterval, spoken: Bool = false) -> String {
+        let seconds = Int(max(0, interval))
+        let values = [seconds / 86400, (seconds / 3600) % 24, (seconds / 60) % 60, seconds % 60]
+        let units = spoken ? ["day", "hour", "minute", "second"] : ["d", "h", "m", "s"]
+        var words = [String]()
+        for (i, n) in values.enumerated() where n > 0 || (seconds == 0 && i == 3) {
+            let unit = spoken ? " " + units[i] + (n == 1 ? "" : "s") : units[i]
+            words.append(String(n) + unit)
+        }
+        return words.joined(separator: " ")
+    }
+
+    static func due(_ delta: TimeInterval, spoken: Bool = false) -> String {
+        if abs(delta) < 1 { return "Due now" }
+        let seconds = abs(delta)
+        let minutes = seconds / 60
+        let amount = seconds < 60 ? seconds : (delta > 0 ? ceil(minutes) : floor(minutes)) * 60
+        return (delta > 0 ? "Due in " : "Overdue by ") + duration(amount, spoken: spoken)
     }
 }
 
@@ -57,6 +121,8 @@ struct NativeUpcomingView: View {
     let snapshot: UpcomingSnapshot
     private let pendingIDs: Set<String>
     private let pendingTimes: [String: Date]
+    private let pendingEntries: [String: DoseDetails]
+    private let recent: RecentAdministrations
     private let failed: Set<String>
     private let snoozed: [String: Date]
     private let isStale: Bool
@@ -68,12 +134,17 @@ struct NativeUpcomingView: View {
     @State private var showingHistory = false
     @State private var batch: DoseBatch?
 
-    init(snapshot: UpcomingSnapshot, pending: [String: Date] = [:], failed: Set<String> = [],
+    init(snapshot: UpcomingSnapshot, pending: [String: Date] = [:], entries: [DoseJournal.Entry] = [],
+         failed: Set<String> = [],
          snoozed: [String: Date] = [:], isStale: Bool = false,
          onSelect: @escaping (Medication) -> Void, onRefresh: @escaping () async -> Void) {
         self.snapshot = snapshot
         self.pendingIDs = Set(pending.keys)
         self.pendingTimes = pending
+        self.pendingEntries = entries.reduce(into: [String: DoseDetails]()) { values, entry in
+            if pending[entry.med.id] == entry.givenAt { values[entry.med.id] = entry.details }
+        }
+        self.recent = RecentAdministrations(snapshot.doses)
         self.failed = failed
         self.snoozed = snoozed
         self.isStale = isStale
@@ -86,6 +157,8 @@ struct NativeUpcomingView: View {
         self.snapshot = snapshot
         self.pendingIDs = pendingIDs
         self.pendingTimes = [:]
+        self.pendingEntries = [:]
+        self.recent = RecentAdministrations(snapshot.doses)
         self.failed = []
         self.snoozed = snoozedUntil
         self.isStale = false
@@ -97,8 +170,8 @@ struct NativeUpcomingView: View {
         TimelineView(.everyMinute) { clock in
             page(at: clock.date)
         }
-        .sheet(isPresented: $showingHistory) {
-            DoseHistory(snapshot: snapshot)
+        .fullScreenCover(isPresented: $showingHistory) {
+            DoseHistoryReport(snapshot: snapshot)
         }
         .sheet(item: $batch) { draft in
             GroupDoseReview(batch: draft)
@@ -111,7 +184,7 @@ struct NativeUpcomingView: View {
         let draft = DoseBatch(snapshot: snapshot, now: now, calendar: calendar, pending: pendingIDs,
                               failed: failed, snoozed: snoozed, stale: isStale)
         return ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: 18) {
                 heading(now)
                 if isStale {
                     Label("Saved schedule from \(TimeLabel.stamp(snapshot.fetchedAt, now: now, calendar: calendar, today: true)). Pull down to refresh.",
@@ -241,6 +314,7 @@ struct NativeUpcomingView: View {
         case .overdue: (title, symbol, tint) = ("Past due", "clock.badge.exclamationmark", DoseTheme.amber)
         case .next, .later: (title, symbol, tint) = ("Later", "clock", DoseTheme.ink)
         case .unknown: (title, symbol, tint) = ("Schedule unavailable", "calendar.badge.questionmark", DoseTheme.muted)
+        case .paused: (title, symbol, tint) = ("Schedule off", "bell.slash", DoseTheme.muted)
         case .asNeeded: (title, symbol, tint) = ("As needed", "pills", DoseTheme.ink)
         }
         return Label(title, systemImage: symbol)
@@ -250,8 +324,7 @@ struct NativeUpcomingView: View {
     }
 
     private func nextHeader(date: Date, now: Date, count: Int) -> some View {
-        let dueNow = calendar.isDate(date, equalTo: now, toGranularity: .minute)
-        let title = dueNow ? "Due now" : (date < now ? "Past due" : "Up next")
+        let title = date < now ? "Scheduled" : "Up next"
         let label = Label(count > 1 ? "\(count) doses" : title, systemImage: "clock.fill")
             .font(.headline)
         let first = TimeLabel.stamp(date, now: now, calendar: calendar, today: true)
@@ -285,27 +358,37 @@ struct NativeUpcomingView: View {
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
-                    if kind == .failed {
-                        Text("Entry unconfirmed").foregroundStyle(DoseTheme.amber)
-                            .font(.subheadline.weight(.semibold))
-                    } else if kind == .pending, let date = pendingTimes[med.id] {
-                        Text("Saved here at \(format(date))").foregroundStyle(DoseTheme.teal)
-                            .font(.subheadline.weight(.semibold))
+                    medicationLine(med.name, date: due, overdue: due.map { $0 < now } ?? false, now: now)
+                    if !description.isEmpty {
+                        Text(description).font(.subheadline).foregroundStyle(DoseTheme.muted)
+                    }
+                    if kind == .failed || kind == .pending {
+                        let status = kind == .failed ? "Unconfirmed" : "Saved on this iPhone"
+                        if let date = pendingTimes[med.id] {
+                            Text(status + " · " + format(date) + " · " + AdministrationLabel.actual(pendingEntries[med.id]))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(kind == .failed ? DoseTheme.amber : DoseTheme.teal)
+                        } else {
+                            Text(status).font(.subheadline.weight(.semibold))
+                                .foregroundStyle(kind == .failed ? DoseTheme.amber : DoseTheme.teal)
+                        }
                     } else if kind == .inconsistent {
                         Text("A newer dose was logged. Refresh to check the next time.")
                             .font(.subheadline.weight(.semibold)).foregroundStyle(DoseTheme.amber)
                     }
-                    let isPast = due.map { $0 < now && !calendar.isDate($0, equalTo: now, toGranularity: .minute) } ?? false
-                    medicationLine(med.name, date: due, overdue: isPast, now: now)
-                    if isPast {
-                        Text("Past due").font(.footnote.bold()).foregroundStyle(DoseTheme.amber)
+                    if let last {
+                        let prefix = (kind == .pending || kind == .failed) ? "Last synced" : "Last dose"
+                        let amount = AdministrationLabel.actual(recent.details(for: med.id, at: last))
+                        Text(prefix + " · " + format(last) + " · " + amount)
+                            .font(.subheadline.weight(.medium)).monospacedDigit()
+                    } else if kind != .pending, kind != .failed {
+                        Text("No dose on record").font(.subheadline).foregroundStyle(DoseTheme.muted)
                     }
-                    if !description.isEmpty {
-                        Text(description).font(.subheadline).foregroundStyle(DoseTheme.muted)
+                    if last != nil || due != nil {
+                        AdministrationClock(last: last, due: due, usesDoses: med.scheduleSource == "doses",
+                                            pending: kind == .pending || kind == .failed)
                     }
-                    Text(last.map { "Last logged · " + format($0) } ?? "No dose on record")
-                        .font(.footnote).monospacedDigit().foregroundStyle(DoseTheme.muted)
-                    if let snooze, snooze > now, kind != .pending, kind != .failed {
+                    if let snooze, snooze > now, due != nil {
                         Label("Reminder · \(format(snooze))", systemImage: "bell.badge")
                             .font(.subheadline.weight(.semibold)).foregroundStyle(DoseTheme.teal)
                     }
@@ -321,7 +404,7 @@ struct NativeUpcomingView: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityHint("Open medication details")
+        .accessibilityHint("Review a dose or edit this medication and its schedule")
         .accessibilityIdentifier("upcoming.medication.\(med.id)")
     }
 
@@ -329,7 +412,7 @@ struct NativeUpcomingView: View {
         let title = Text(name).font(.system(.title3, design: .rounded, weight: .bold))
         return Group {
             if let date {
-                let time = Text(TimeLabel.stamp(date, now: now, calendar: calendar))
+                let time = Text("Due · " + TimeLabel.stamp(date, now: now, calendar: calendar))
                     .font(.headline).monospacedDigit()
                     .foregroundStyle(overdue ? DoseTheme.amber : DoseTheme.teal)
                 ViewThatFits(in: .horizontal) {
@@ -363,41 +446,71 @@ struct NativeUpcomingView: View {
     }
 }
 
-private struct DoseHistory: View {
-    let snapshot: UpcomingSnapshot
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.calendar) private var calendar
+/// Only this strip redraws each second. The schedule, grouping, and history do not.
+private struct AdministrationClock: View {
+    let last: Date?
+    let due: Date?
+    let usesDoses: Bool
+    let pending: Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var visible = true
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(snapshot.doses.sorted { $0.givenAt > $1.givenAt }) { dose in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(dose.name).font(.headline)
-                            Text(TimeLabel.stamp(dose.givenAt, now: Date(), calendar: calendar, today: true))
-                                .font(.subheadline).monospacedDigit().foregroundStyle(DoseTheme.teal)
-                        }
-                        .accessibilityElement(children: .combine)
-                        .listRowBackground(DoseTheme.paper)
-                    }
-                } header: {
-                    if !snapshot.doses.isEmpty { Text("Recent doses for \(snapshot.pet.name)") }
-                }
+        if #available(iOS 18, *) {
+            ticker.onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        } else {
+            ticker
+        }
+    }
+
+    @ViewBuilder private var ticker: some View {
+        if visible && phase == .active {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                labels(now: context.date)
             }
-            .scrollContentBackground(.hidden)
-            .background(DoseTheme.canvas)
-            .overlay {
-                if snapshot.doses.isEmpty {
-                    ContentUnavailableView("No recent doses", systemImage: "clock.arrow.circlepath",
-                                           description: Text("Synced entries for \(snapshot.pet.name) will appear here."))
-                }
+        } else {
+            labels(now: .now)
+        }
+    }
+
+    private func labels(now: Date) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                since(now).fixedSize()
+                Spacer(minLength: 0)
+                remaining(now).fixedSize()
             }
-            .navigationTitle("Dose history")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            VStack(alignment: .leading, spacing: 3) {
+                since(now)
+                remaining(now)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(.subheadline.weight(.semibold))
+        .monospacedDigit()
+    }
+
+    @ViewBuilder private func since(_ now: Date) -> some View {
+        if let last {
+            let elapsed = now.timeIntervalSince(last)
+            if elapsed < 0 {
+                Text("Check recorded time").foregroundStyle(DoseTheme.amber)
+            } else {
+                let suffix = pending ? " since synced dose" : " ago"
+                Label(AdministrationLabel.elapsed(elapsed) + suffix, systemImage: "timer")
+                    .foregroundStyle(DoseTheme.muted)
+                    .accessibilityLabel(AdministrationLabel.duration(elapsed, spoken: true) + suffix)
+            }
+        }
+    }
+
+    @ViewBuilder private func remaining(_ now: Date) -> some View {
+        if let due {
+            let delta = due.timeIntervalSince(now)
+            let source = usesDoses ? " · Doses" : ""
+            Text(AdministrationLabel.due(delta) + source)
+                .foregroundStyle(delta < 0 ? DoseTheme.amber : DoseTheme.teal)
+                .accessibilityLabel(AdministrationLabel.due(delta, spoken: true) + source)
         }
     }
 }

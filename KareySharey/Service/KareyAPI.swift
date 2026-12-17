@@ -8,7 +8,7 @@ protocol KareyTransport: Sendable {
 }
 
 /// Never follow a redirect with a session token or an Apple credential. No disk cache or cookies.
-private final class OwnerTransport: NSObject, KareyTransport, URLSessionTaskDelegate, @unchecked Sendable {
+final class OwnerTransport: NSObject, KareyTransport, URLSessionTaskDelegate, @unchecked Sendable {
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
@@ -88,7 +88,7 @@ struct KareyAPI: Sendable {
     }
 
     func snapshot(token: String) async throws -> UpcomingSnapshot {
-        let log: OwnerLog = try await request("owner/meds/log?days=30&schedule=1", token: token)
+        let log: OwnerLog = try await request("owner/meds/log?days=all&schedule=1", token: token)
         if let owner = log.schedule {
             return try log.snapshot(owner, token: token, scheduleProvided: true)
         }
@@ -98,8 +98,62 @@ struct KareyAPI: Sendable {
         return try log.snapshot(bootstrap.pet, token: token, scheduleProvided: false)
     }
 
+    private func medPath(_ medicationID: String) throws -> String {
+        guard !medicationID.isEmpty, medicationID != ".", medicationID != "..",
+              medicationID.rangeOfCharacter(from: .controlCharacters) == nil,
+              let identifier = medicationID.addingPercentEncoding(withAllowedCharacters:
+                CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))) else {
+            throw KareyAPIError.rejected(400)
+        }
+        return "owner/meds/\(identifier)"
+    }
+
+    func addMedication(token: String, name: String, strength: String, presentation: String,
+                       hours: Double?, firstDue: Date?, usual: DoseDetails, key: String) async throws -> String {
+        guard usual.valid, UUID(uuidString: key) != nil, !name.isEmpty,
+              (firstDue == nil) == (hours == nil) else { throw KareyAPIError.rejected(400) }
+        var body = usual.fields
+        body["key"] = key
+        body["name"] = name
+        body["strength"] = strength
+        body["presentation"] = presentation
+        body["firstDue"] = firstDue.map(OwnerDate.string) ?? ""
+        if let hours {
+            let minutes = hours * 60
+            guard minutes.isFinite, minutes >= 1, minutes <= 120_000,
+                  abs(minutes - minutes.rounded()) < 0.000001 else { throw KareyAPIError.rejected(400) }
+            body["intervalMin"] = String(Int(minutes.rounded()))
+        } else {
+            body["intervalMin"] = "off"
+        }
+        struct Reply: Decodable { let ok: Bool; let id: String }
+        let response: Reply = try await request("owner/meds/add", token: token, body: body)
+        guard response.ok, !response.id.isEmpty else { throw KareyAPIError.unconfirmed }
+        return response.id
+    }
+
+    func edit(token: String, medication: Medication, hours: Double?, usual: DoseDetails) async throws {
+        guard let revision = medication.revision, !revision.isEmpty, usual.valid else {
+            throw KareyAPIError.rejected(400)
+        }
+        var body = usual.fields
+        if let hours {
+            let minutes = hours * 60
+            guard minutes.isFinite, minutes >= 1, minutes <= 120_000,
+                  abs(minutes - minutes.rounded()) < 0.000001 else { throw KareyAPIError.rejected(400) }
+            body["intervalMin"] = String(Int(minutes.rounded()))
+        } else {
+            body["intervalMin"] = "off"
+        }
+        body["revision"] = revision
+        struct Reply: Decodable { let ok: Bool; let id: String }
+        let reply: Reply = try await request(try medPath(medication.id) + "/settings", token: token, body: body)
+        guard reply.ok && reply.id == medication.id else { throw KareyAPIError.unconfirmed }
+    }
+
     /// key belongs to exactly one saved user action and must survive every retry.
-    func logDose(token: String, medicationID: String, givenAt: Date, key: String) async throws -> DoseReceipt {
+    func logDose(token: String, medicationID: String, givenAt: Date, key: String,
+                 details: DoseDetails? = nil, revision: String? = nil) async throws -> DoseReceipt {
         guard !medicationID.isEmpty, medicationID != ".", medicationID != "..",
               medicationID.rangeOfCharacter(from: .controlCharacters) == nil,
               let identifier = medicationID.addingPercentEncoding(withAllowedCharacters:
@@ -108,22 +162,30 @@ struct KareyAPI: Sendable {
               key.utf16.count <= 80, givenAt.timeIntervalSince1970.isFinite else {
             throw KareyAPIError.rejected(400)
         }
-        let body = ["key": key, "at": OwnerDate.string(givenAt)]
+        var body = ["key": key, "at": OwnerDate.string(givenAt)]
+        if let details {
+            guard details.valid, let revision, !revision.isEmpty else { throw KareyAPIError.rejected(400) }
+            body.merge(details.fields, uniquingKeysWith: { _, v in v })
+            body["revision"] = revision
+        }
         struct Reply: Decodable {
             let ok: Bool
             let duplicate: Bool?
             let recordId: String?
             let givenAt: String?
             let next: String?
+            let details: DoseDetails?
         }
         let reply: Reply
         do {
-            reply = try await request("owner/meds/\(identifier)/dose", token: token, body: body)
+            // Older servers ignore amount fields on /dose. Never submit new entries there.
+            let action = details == nil ? "dose" : "administration"
+            reply = try await request("owner/meds/\(identifier)/\(action)", token: token, body: body)
         } catch KareyAPIError.invalidResponse {
             throw KareyAPIError.unconfirmed
         }
         // Concurrent retries can see a placeholder idempotency entry before a record exists.
-        guard reply.ok, let id = reply.recordId, !id.isEmpty,
+        guard reply.ok, details == nil || reply.details == details, let id = reply.recordId, !id.isEmpty,
               let stamp = OwnerDate.parse(reply.givenAt),
               abs(stamp.timeIntervalSince(givenAt)) < 0.01 else { throw KareyAPIError.unconfirmed }
         let next = OwnerDate.parse(reply.next).flatMap { $0 > stamp ? $0 : nil }

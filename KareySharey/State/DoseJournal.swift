@@ -6,6 +6,7 @@ struct DoseJournal: Codable {
         let id: String
         let med: Medication
         let givenAt: Date
+        var details: DoseDetails? = nil
         var held = false
         var received = false
     }
@@ -29,10 +30,10 @@ struct DoseJournal: Codable {
         let missing = entries.filter { !existing.contains($0.med.id) }.map(\.med)
         guard !missing.isEmpty else { return cached }
         return UpcomingSnapshot(pet: cached.pet, medications: cached.medications + missing,
-                                doses: cached.doses, appointments: cached.appointments, fetchedAt: cached.fetchedAt)
+                                doses: cached.doses, appointments: cached.appointments, fetchedAt: cached.fetchedAt, units: cached.units)
     }
 
-    mutating func add(_ med: Medication, at time: Date, now: Date) -> String? {
+    mutating func add(_ med: Medication, at time: Date, now: Date, details: DoseDetails? = nil) -> String? {
         guard let cached, cached.pet.id == petID, cached.medications.contains(med) else {
             return "The schedule changed. Check Upcoming and try again."
         }
@@ -46,16 +47,21 @@ struct DoseJournal: Codable {
               !cached.doses.contains(where: { $0.medicationID == med.id && sameMinute($0.givenAt) }) else {
             return "A dose is already logged for this minute. Check History."
         }
-        entries.append(Entry(id: UUID().uuidString, med: med, givenAt: time))
+        guard details?.valid != false else { return "Check the amount, unit and how it was given." }
+        if details != nil && med.revision == nil { return "Refresh the medication before saving." }
+        entries.append(Entry(id: UUID().uuidString, med: med, givenAt: time, details: details))
         return nil
     }
 
     /// Stage the whole group in a value copy. A bad row leaves the live journal untouched.
-    mutating func addGroup(_ meds: [Medication], at time: Date, now: Date) -> String? {
+    mutating func addGroup(_ meds: [Medication], at time: Date, now: Date, details: [String: DoseDetails] = [:]) -> String? {
         guard !meds.isEmpty else { return "Select at least one medication." }
+        guard details.isEmpty || Set(details.keys) == Set(meds.map(\.id)) else {
+            return "Check the details for every selected medication."
+        }
         var staged = self
         for med in meds {
-            if let issue = staged.add(med, at: time, now: now) {
+            if let issue = staged.add(med, at: time, now: now, details: details[med.id]) {
                 return "\(med.name) · \(issue)"
             }
         }
@@ -69,7 +75,10 @@ struct DoseJournal: Codable {
         entries = entries.compactMap { item in
             var entry = item
             let matches = fresh.doses.filter { $0.medicationID == item.med.id }
-            if matches.contains(where: { abs($0.givenAt.timeIntervalSince(item.givenAt)) < 0.01 }) {
+            if matches.contains(where: { hit in
+                abs(hit.givenAt.timeIntervalSince(item.givenAt)) < 0.01 &&
+                    (item.details == nil || (hit.clientKey == item.id && hit.details == item.details))
+            }) {
                 return nil
             }
             // A web edit, a later dose, or a lost acknowledgement is never a reason

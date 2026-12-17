@@ -5,6 +5,7 @@ struct UpcomingView: View {
     @EnvironmentObject private var store: DoseStore
     @ObservedObject private var reminders = DoseReminders.shared
     @State private var showingAlerts = false
+    @State private var adding = false
 
     var body: some View {
         Screen("") {
@@ -16,7 +17,7 @@ struct UpcomingView: View {
                                 .font(.footnote.weight(.semibold)).padding(8)
                         }
                     }
-                    NativeUpcomingView(snapshot: current, pending: store.pending,
+                    NativeUpcomingView(snapshot: current, pending: store.pending, entries: store.journal?.entries ?? [],
                         failed: store.failed, snoozed: reminders.snoozed, isStale: store.stale,
                         onSelect: { store.selection = $0 }, onRefresh: { await store.refresh() })
                 } else if let message = store.warning {
@@ -34,13 +35,19 @@ struct UpcomingView: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { adding = true } label: {
+                        Image(systemName: "plus")
+                    }
+                    .accessibilityLabel("Add medication or item")
+                    .disabled(store.snapshot == nil)
                     Button { showingAlerts = true } label: {
                         Image(systemName: reminders.enabled ? "bell.fill" : "bell")
                     }
                     .accessibilityLabel("Dose reminders")
                 }
             }
+            .sheet(isPresented: $adding) { AddMedication().environmentObject(store) }
             .sheet(isPresented: $showingAlerts) { ReminderSettings() }
         }
     }

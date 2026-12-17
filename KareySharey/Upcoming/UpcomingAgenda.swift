@@ -4,7 +4,7 @@ import Foundation
 /// changes locally. A snooze moves the alert, never the scheduled dose.
 struct UpcomingAgenda {
     enum Kind: Hashable {
-        case failed, pending, overdue, next, later, inconsistent, unknown, asNeeded
+        case failed, pending, overdue, next, later, inconsistent, unknown, asNeeded, paused
     }
 
     struct Group: Identifiable {
@@ -47,6 +47,8 @@ struct UpcomingAgenda {
                 kind = .failed
             } else if pending.contains(med.id) {
                 kind = .pending
+            } else if med.isPaused {
+                kind = .paused
             } else if med.asNeeded {
                 kind = .asNeeded
             } else if let due = med.nextDue {
@@ -77,7 +79,7 @@ struct UpcomingAgenda {
         let timed = clusters.enumerated().map { index, meds in
             Group(kind: index == 0 ? .next : .later, medications: meds)
         }
-        groups = sections([.failed, .inconsistent, .overdue]) + timed + sections([.pending, .unknown, .asNeeded])
+        groups = sections([.failed, .inconsistent, .overdue]) + timed + sections([.pending, .unknown, .asNeeded, .paused])
         appointments = snapshot.appointments.filter { $0.date >= minuteStart }.sorted { $0.date < $1.date }
     }
 }
@@ -96,11 +98,11 @@ struct DoseBatch: Identifiable {
         let agenda = UpcomingAgenda(snapshot: snapshot, now: now, calendar: calendar,
                                     pending: pending, failed: failed)
         available = agenda.groups.filter {
-            [.overdue, .next, .later, .asNeeded].contains($0.kind)
+            [.overdue, .next, .later, .asNeeded, .paused].contains($0.kind)
         }.flatMap(\.medications)
         let next = agenda.groups.first { $0.kind == .next }?.medications ?? []
         suggested = Set(next.compactMap { med -> String? in
-            guard !stale, !med.asNeeded, let due = med.nextDue,
+            guard !stale, !med.isPaused, !med.asNeeded, let due = med.nextDue,
                   abs(due.timeIntervalSince(now)) <= 3600,
                   (snoozed[med.id] ?? .distantPast) <= now,
                   now.timeIntervalSince(agenda.mostRecent[med.id] ?? .distantPast) >= 3600

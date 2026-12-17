@@ -57,6 +57,11 @@ struct OwnerMed: Decodable {
     private let scheduleUnconfirmed: Bool?
     private let lastDose: String?
     private let nextDue: String?
+    private let paused: Bool?
+    private let usual: DoseDetails?
+    private let revision: String?
+    private let scheduleSource: String?
+    private let hasDefault: Bool?
 
     private func positive(_ field: WireString?) -> Double? {
         guard let field, let n = Double(field.value), n.isFinite && n > 0 else { return nil }
@@ -73,7 +78,7 @@ struct OwnerMed: Decodable {
         let last = [recorded, latest[id.value]].compactMap { $0 }.max()
         let hours = scheduleUnconfirmed == true ? nil : positive(intervalHours)
         // An entry newer than the schedule indicates an overlapping refresh. Never show stale timing.
-        let eligible = scheduleProvided && last == recorded && hours != nil && asNeeded != true
+        let eligible = scheduleProvided && paused != true && last == recorded && (hours != nil || scheduleSource == "doses") && asNeeded != true
         let next = eligible ? OwnerDate.parse(nextDue) : nil
         let verifiedNext = next.flatMap { candidate in
             last.map { candidate > $0 } == false ? nil : candidate
@@ -81,13 +86,16 @@ struct OwnerMed: Decodable {
         return Medication(id: id.value, name: name, strength: strength?.value ?? "",
                           presentation: presentation ?? "", perDose: positive(perDose),
                           intervalHours: hours, asNeeded: asNeeded == true,
-                          lastDose: last, nextDue: verifiedNext)
+                          lastDose: last, nextDue: verifiedNext, paused: paused,
+                          usual: usual?.valid == true ? usual : nil,
+                          revision: revision, scheduleSource: scheduleSource, defaultSaved: hasDefault)
     }
 }
 
 struct OwnerLog: Decodable {
     let now: String
     let schedule: OwnerPet?
+    let units: [String]?
     private let doses: [WireDose]
 
     private struct WireDose: Decodable {
@@ -97,13 +105,17 @@ struct OwnerLog: Decodable {
         let given_at: String
         let logged_at: String
         let record_id: String?
+        let details: DoseDetails?
+        let clientKey: String?
+        let source: String?
 
         func mapped() throws -> Dose {
             guard !id.isEmpty, !med_id.value.isEmpty, let at = OwnerDate.parse(given_at),
                   let logged = OwnerDate.parse(logged_at) else { throw KareyAPIError.invalidResponse }
             // The Worker's idempotency reservation precedes the record commit.
             guard let record_id, !record_id.isEmpty else { throw KareyAPIError.unconfirmed }
-            return Dose(id: id, medicationID: med_id.value, name: name, givenAt: at, loggedAt: logged)
+            return Dose(id: id, medicationID: med_id.value, name: name, givenAt: at, loggedAt: logged,
+                        details: details, clientKey: clientKey, source: source)
         }
     }
 
@@ -123,6 +135,6 @@ struct OwnerLog: Decodable {
             throw KareyAPIError.invalidResponse
         }
         return UpcomingSnapshot(pet: pet, medications: meds, doses: history,
-                                appointments: [], fetchedAt: fetched)
+                                appointments: [], fetchedAt: fetched, units: units)
     }
 }

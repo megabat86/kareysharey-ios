@@ -41,17 +41,63 @@ final class DoseStore: ObservableObject {
         journal = next
     }
 
-    func record(_ med: Medication, at time: Date) -> String? {
-        recordGroup([med], at: time)
+    func record(_ med: Medication, at time: Date, details: DoseDetails) -> String? {
+        recordGroup([med], at: time, details: [med.id: details])
     }
 
-    func recordGroup(_ meds: [Medication], at time: Date) -> String? {
+    func recordGroup(_ meds: [Medication], at time: Date, details: [String: DoseDetails]) -> String? {
+        guard !details.isEmpty else { return "Review the doses again before saving." }
         guard let token = credential, active(token), var next = journal else { return "Unlock and refresh first." }
-        if let error = next.addGroup(meds, at: time, now: Date()) { return error }
+        if let error = next.addGroup(meds, at: time, now: Date(), details: details) { return error }
         do { try save(next) }
         catch { return "Couldn’t save on this phone. No entry was sent." }
         for med in meds { DoseReminders.shared.cancel(id: med.id) }
         Task { await refresh() }
+        return nil
+    }
+
+    func addMedication(name: String, strength: String, presentation: String, hours: Double?,
+                       firstDue: Date?, usual: DoseDetails, key: String) async -> String? {
+        guard let token = credential, active(token), !stale, !syncing, snapshot != nil else {
+            return "Refresh Upcoming before adding a medication."
+        }
+        syncing = true
+        do {
+            let id = try await api.addMedication(token: token, name: name, strength: strength,
+                                                 presentation: presentation, hours: hours,
+                                                 firstDue: firstDue, usual: usual, key: key)
+            syncing = false
+            await refresh()
+            guard active(token), snapshot?.medications.contains(where: { $0.id == id }) == true else {
+                return "Added online. Refresh Upcoming to see this medication."
+            }
+            return nil
+        } catch {
+            syncing = false
+            if let failure = error as? KareyAPIError, failure == .unauthorized { session?.forget() }
+            await refresh()
+            return "Couldn’t confirm this medication. Check Upcoming before adding it again."
+        }
+    }
+
+    func edit(_ med: Medication, hours: Double?, usual: DoseDetails) async -> String? {
+        guard let token = credential, active(token), !stale, !syncing,
+              pending[med.id] == nil, journal?.cached?.medications.contains(med) == true else {
+            return "Refresh Upcoming and check any waiting entries before editing."
+        }
+        syncing = true
+        do {
+            try await api.edit(token: token, medication: med, hours: hours, usual: usual)
+        } catch {
+            syncing = false
+            if let failure = error as? KareyAPIError, failure == .unauthorized { session?.forget() }
+            await refresh()
+            return "Couldn’t confirm the change. Check the current settings before trying again."
+        }
+        syncing = false
+        DoseReminders.shared.cancel(id: med.id)
+        await refresh()
+        if stale { return "Saved online. Refresh Upcoming to see the new schedule." }
         return nil
     }
 
@@ -99,7 +145,8 @@ final class DoseStore: ObservableObject {
                 guard let entry = journal?.entries.first(where: { $0.id == key && !$0.held && !$0.received }) else { continue }
                 do {
                     _ = try await api.logDose(token: token, medicationID: entry.med.id,
-                                              givenAt: entry.givenAt, key: entry.id)
+                                              givenAt: entry.givenAt, key: entry.id,
+                                              details: entry.details, revision: entry.med.revision)
                     guard active(token), var next = journal else { return }
                     next.hold(key, received: true)
                     try save(next)

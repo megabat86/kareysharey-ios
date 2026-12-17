@@ -22,14 +22,14 @@ struct HomeView: View {
                                         Spacer()
                                         Image(systemName: "chevron.right")
                                     }
-                                    Text("Active medications · \(current.medications.count)")
+                                    Text("Active medications · \(current.medications.filter { !$0.isPaused }.count)")
                                     if !store.failed.isEmpty {
                                         Label("Check unconfirmed entries", systemImage: "exclamationmark.circle")
                                     } else if !store.pending.isEmpty {
                                         Label("Waiting to sync · \(store.pending.count)", systemImage: "icloud.and.arrow.up")
                                     }
                                     if let next = current.medications.filter({
-                                        !$0.asNeeded && $0.nextDue != nil && store.pending[$0.id] == nil
+                                        !$0.isPaused && !$0.asNeeded && $0.nextDue != nil && store.pending[$0.id] == nil
                                     }).min(by: { ($0.nextDue ?? .distantFuture) < ($1.nextDue ?? .distantFuture) }),
                                        let date = next.nextDue {
                                         Text(next.name).font(.title2.bold())
@@ -42,6 +42,9 @@ struct HomeView: View {
                         ForEach(current.doses.prefix(5)) { dose in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(dose.name).font(.body.weight(.semibold))
+                                if let detail = dose.details, !detail.summary.isEmpty {
+                                    Text(detail.summary).font(.subheadline)
+                                }
                                 Text(dose.givenAt.formatted(date: .abbreviated, time: .shortened))
                                     .font(.subheadline).foregroundStyle(Theme.sub)
                             }
