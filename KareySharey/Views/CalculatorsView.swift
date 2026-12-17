@@ -3,32 +3,15 @@ import SwiftUI
 struct CalculatorsView: View {
     var body: some View {
         Screen("Calculators") {
-            ScrollView {
-                VStack(spacing: 10) {
-                    SampleBanner()
-                    Card {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("I'm Hungie")
-                                .font(.headline)
-                                .foregroundStyle(Theme.ink)
-                            Text("The feeding planner: foods, supplements and treats against a daily calorie target.")
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.sub)
-                        }
-                    }
-                    Card {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Dog vs. Chocolate")
-                                .font(.headline)
-                                .foregroundStyle(Theme.ink)
-                            Text("The toxicity calculator: what was eaten, how much, and what to do next.")
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.sub)
-                        }
-                    }
+            List {
+                Link(destination: URL(string: "https://weight.kareysharey.com")!) {
+                    Label("I’m Hungie! · Feeding planner", systemImage: "fork.knife")
                 }
-                .padding(16)
+                Link(destination: URL(string: "https://tox.kareysharey.com")!) {
+                    Label("Dog vs. Chocolate · Toxin calculator", systemImage: "function")
+                }
             }
+            .scrollContentBackground(.hidden)
         }
     }
 }

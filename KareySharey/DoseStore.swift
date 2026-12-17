@@ -1,100 +1,128 @@
 import SwiftUI
 
-struct Med: Identifiable, Equatable {
-    let id: UUID
-    var name: String
-    var strength: String
-    var intervalHours: Double
-    var lastGiven: Date
-
-    var nextDue: Date {
-        lastGiven.addingTimeInterval(intervalHours * 3600)
-    }
-}
-
-/// Holds the dose list for the Upcoming tab.
-/// Default order is soonest due first; the sort arrow flips it; dragging a row
-/// sets a custom order that holds until the arrow is tapped again.
+@MainActor
 final class DoseStore: ObservableObject {
-    @Published private(set) var meds: [Med]
-    @Published private(set) var ascending: Bool = true
-    @Published private(set) var customOrder: Bool = false
+    @Published private(set) var journal: DoseJournal?
+    @Published private(set) var syncing = false
+    @Published private(set) var stale = true
+    @Published private(set) var warning: String?
+    @Published var selection: Medication?
 
-    init() {
-        let now = Date()
-        func ago(_ hours: Double) -> Date { now.addingTimeInterval(-hours * 3600) }
-        meds = [
-            Med(id: UUID(), name: "Carprofen", strength: "50 mg", intervalHours: 12, lastGiven: ago(0.3)),
-            Med(id: UUID(), name: "Robaxin", strength: "500 mg", intervalHours: 12, lastGiven: ago(0.3)),
-            Med(id: UUID(), name: "Amantadine", strength: "100 mg", intervalHours: 12, lastGiven: ago(0.3)),
-            Med(id: UUID(), name: "Gabapentin", strength: "300 mg", intervalHours: 12, lastGiven: ago(0.3)),
-            Med(id: UUID(), name: "Hoxley", strength: "0.75 tsp", intervalHours: 12, lastGiven: ago(9.5)),
-            Med(id: UUID(), name: "Codeine", strength: "30 mg", intervalHours: 8, lastGiven: ago(0.3)),
-            Med(id: UUID(), name: "NexGard Spectra", strength: "monthly", intervalHours: 30 * 24, lastGiven: ago(27.7 * 24))
-        ]
-    }
+    var snapshot: UpcomingSnapshot? { journal?.display }
+    var pending: [String: Date] { journal?.pending ?? [:] }
+    var failed: Set<String> { journal?.failed ?? [] }
 
-    var displayMeds: [Med] {
-        if customOrder { return meds }
-        return meds.sorted { a, b in
-            ascending ? a.nextDue < b.nextDue : a.nextDue > b.nextDue
+    private let api = KareyAPI()
+    private weak var session: Session?
+    private var credential: String?
+    private var file: JournalFile?
+    private var rerun = false
+
+    func start(_ session: Session) async {
+        guard let token = session.token, !session.locked else { return }
+        if credential != token {
+            self.session = session
+            credential = token
+            journal = nil
+            selection = nil
+            stale = true
+            file = nil
         }
+        await refresh()
     }
 
-    /// Logs a dose at the confirmed time and amount. The amount becomes the default next time.
-    func give(_ id: UUID, at time: Date, dose: String) {
-        guard let index = meds.firstIndex(where: { $0.id == id }) else { return }
-        meds[index].lastGiven = time
-        let trimmed = dose.trimmingCharacters(in: .whitespaces)
-        if !trimmed.isEmpty { meds[index].strength = trimmed }
+    private func active(_ token: String) -> Bool {
+        session?.token == token && credential == token && session?.locked == false
     }
 
-    /// Adds a medication that is due straight away.
-    func add(name: String, dose: String, intervalHours: Double) {
-        let due = Date().addingTimeInterval(-intervalHours * 3600)
-        meds.append(Med(id: UUID(), name: name, strength: dose, intervalHours: intervalHours, lastGiven: due))
+    private func save(_ next: DoseJournal) throws {
+        guard let file else { throw KareyAPIError.invalidResponse }
+        try file.save(next)
+        journal = next
     }
 
-    func toggleSort() {
-        if customOrder {
-            customOrder = false
-            ascending = true
-        } else {
-            ascending.toggle()
+    func record(_ med: Medication, at time: Date) -> String? {
+        guard let token = credential, active(token), var next = journal else { return "Unlock and refresh first." }
+        if let error = next.add(med, at: time, now: Date()) { return error }
+        do { try save(next) }
+        catch { return "Couldn’t save on this phone. No entry was sent." }
+        DoseReminders.shared.cancel(id: med.id)
+        Task { await refresh() }
+        return nil
+    }
+
+    func discard(_ id: String) -> String? {
+        guard let token = credential, active(token), !syncing,
+              var next = journal, next.failed.contains(id) else { return "Refresh and review this entry again." }
+        next.entries.removeAll { $0.med.id == id && $0.held }
+        do { try save(next) }
+        catch { return "Couldn’t clear this entry from the phone." }
+        Task { await refresh() }
+        return nil
+    }
+
+    private func read(_ token: String) async throws {
+        let fresh = try await api.snapshot(token: token)
+        guard active(token), var updated = journal else { throw CancellationError() }
+        try updated.reconcile(fresh)
+        try save(updated)
+        stale = false
+        warning = nil
+    }
+
+    func refresh() async {
+        guard let token = credential, active(token) else { return }
+        if syncing { rerun = true; return }
+        syncing = true
+        defer {
+            syncing = false
+            if rerun && active(token) {
+                rerun = false
+                Task { await refresh() }
+            }
         }
-    }
-
-    func move(from source: IndexSet, to destination: Int) {
-        var ordered = displayMeds
-        ordered.move(fromOffsets: source, toOffset: destination)
-        meds = ordered
-        customOrder = true
-    }
-}
-
-enum Clock {
-    /// "11h 43m", "2d 7h" or "overdue 12m".
-    static func dueText(_ due: Date, now: Date) -> String {
-        let seconds = Int(due.timeIntervalSince(now))
-        if seconds < 0 { return "overdue " + span(-seconds) }
-        return "due in " + span(seconds)
-    }
-
-    /// Time since the last dose as hh:mm:ss, or days and hours past two days.
-    static func sinceText(_ last: Date, now: Date) -> String {
-        let seconds = max(0, Int(now.timeIntervalSince(last)))
-        if seconds >= 48 * 3600 {
-            return "\(seconds / 86400)d \((seconds % 86400) / 3600)h"
+        do {
+            if file == nil {
+                guard let petID = token.components(separatedBy: ".").first else { throw KareyAPIError.unauthorized }
+                let disk = try JournalFile(petID: petID)
+                journal = try disk.load()
+                file = disk
+            }
+            try await read(token)
+            let keys = journal?.entries.filter { !$0.held && !$0.received }.map(\.id) ?? []
+            for key in keys {
+                guard active(token), !Task.isCancelled else { return }
+                guard let entry = journal?.entries.first(where: { $0.id == key && !$0.held && !$0.received }) else { continue }
+                do {
+                    _ = try await api.logDose(token: token, medicationID: entry.med.id,
+                                              givenAt: entry.givenAt, key: entry.id)
+                    guard active(token), var next = journal else { return }
+                    next.hold(key, received: true)
+                    try save(next)
+                } catch let issue as KareyAPIError {
+                    guard active(token), var next = journal else { return }
+                    switch issue {
+                    case .rejected, .unconfirmed, .invalidResponse:
+                        next.hold(key)
+                        try save(next)
+                    default: throw issue
+                    }
+                }
+                // Verify the exact time in the same history feed the website uses.
+                try await read(token)
+            }
+            if active(token), let verified = journal?.cached {
+                await DoseReminders.shared.sync(verified, excluding: Set(pending.keys))
+            }
+        } catch {
+            guard active(token) else { return }
+            stale = true
+            if let issue = error as? KareyAPIError {
+                if issue == .unauthorized { session?.forget(); return }
+                warning = issue.localizedDescription
+            } else if !(error is CancellationError) {
+                warning = "Can’t open or update this phone’s saved entries. Check storage and try again."
+            }
         }
-        let h = seconds / 3600
-        let m = (seconds % 3600) / 60
-        let s = seconds % 60
-        return String(format: "%02d:%02d:%02d", h, m, s)
-    }
-
-    private static func span(_ seconds: Int) -> String {
-        if seconds >= 86400 { return "\(seconds / 86400)d \((seconds % 86400) / 3600)h" }
-        if seconds >= 3600 { return "\(seconds / 3600)h \((seconds % 3600) / 60)m" }
-        return "\(max(1, seconds / 60))m"
     }
 }

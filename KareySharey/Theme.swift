@@ -34,16 +34,3 @@ struct Card<Content: View>: View {
     }
 }
 
-/// Shown on every screen until the app talks to the real KareySharey account.
-struct SampleBanner: View {
-    var body: some View {
-        Text("Sample data. This build is the shell; nothing here is saved yet.")
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(Theme.ink)
-            .padding(.vertical, 8)
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.yellow.opacity(0.35))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-}

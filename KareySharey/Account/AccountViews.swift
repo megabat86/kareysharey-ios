@@ -106,7 +106,6 @@ struct AccountSheet: View {
                             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.line, lineWidth: 1))
                     }
                     .disabled(busy)
-                    SampleBanner()
                 }
                 .padding(16)
             }

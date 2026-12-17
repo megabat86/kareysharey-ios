@@ -1,19 +1,50 @@
 import SwiftUI
 
+@MainActor
 struct RootView: View {
+    @EnvironmentObject private var session: Session
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var doses = DoseStore()
+    @ObservedObject private var reminders = DoseReminders.shared
+    @State private var tab = 1
+
     var body: some View {
-        TabView {
-            HomeView()
-                .tabItem { Label("Home", systemImage: "house") }
+        TabView(selection: $tab) {
+            HomeView { tab = 1 }
+                .tabItem { Label("Home", systemImage: "house") }.tag(0)
             UpcomingView()
-                .tabItem { Label("Upcoming", systemImage: "clock") }
+                .tabItem { Label("Upcoming", systemImage: "clock") }.tag(1)
             RecordsView()
-                .tabItem { Label("Records", systemImage: "folder") }
+                .tabItem { Label("Records", systemImage: "folder") }.tag(2)
             FactoryView()
-                .tabItem { Label("Factory", systemImage: "photo.on.rectangle") }
+                .tabItem { Label("Factory", systemImage: "photo.on.rectangle") }.tag(3)
             CalculatorsView()
-                .tabItem { Label("Calculators", systemImage: "plus.forwardslash.minus") }
+                .tabItem { Label("Calculators", systemImage: "plus.forwardslash.minus") }.tag(4)
         }
+        .sheet(item: $doses.selection) { med in
+            DoseReview(med: med).environmentObject(doses)
+        }
+        .environmentObject(doses)
+        .task(id: phase) {
+            guard phase == .active else { return }
+            await doses.start(session)
+            while !Task.isCancelled {
+                let wait: UInt64 = doses.pending.isEmpty ? 60 : 15
+                do { try await Task.sleep(nanoseconds: wait * 1_000_000_000) }
+                catch { break }
+                await doses.refresh()
+            }
+        }
+        .onChange(of: reminders.reviewID, initial: true) { _, _ in openReminder() }
+        .onChange(of: doses.syncing) { _, running in if !running { openReminder() } }
+    }
+
+    private func openReminder() {
+        guard let id = reminders.reviewID, let snapshot = doses.snapshot,
+              !doses.stale, !doses.syncing else { return }
+        tab = 1
+        doses.selection = snapshot.medications.first(where: { $0.id == id })
+        reminders.consumeReview()
     }
 }
 
@@ -35,9 +66,11 @@ struct Screen<Content: View>: View {
             content
                 .background(Theme.ground)
                 .navigationTitle(title)
+                .navigationBarTitleDisplayMode(title.isEmpty ? .inline : .large)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Text(session.petName ?? "Karen")
+                        Button { showAccount = true } label: {
+                        Text(session.petName ?? "Your pet")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(Theme.ink)
                             .padding(.vertical, 5)
@@ -45,6 +78,8 @@ struct Screen<Content: View>: View {
                             .background(Theme.card)
                             .clipShape(Capsule())
                             .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+                        }
+                        .accessibilityHint("Opens your account and pet switcher")
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button {
@@ -65,7 +100,7 @@ struct Screen<Content: View>: View {
                 .sheet(isPresented: $showER) {
                     PlaceholderSheet(
                         title: "ER card",
-                        message: "Karen's emergency card will open here: contacts, current medications, vaccine status and the signed consent."
+                        message: "Open KareySharey on the web to view this pet’s emergency card."
                     )
                 }
                 .sheet(isPresented: $showAccount) {
@@ -86,13 +121,14 @@ struct PlaceholderSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(message)
                     .foregroundStyle(Theme.sub)
-                SampleBanner()
+                Link("Open KareySharey", destination: URL(string: "https://kareysharey.com")!)
                 Spacer()
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.ground)
             .navigationTitle(title)
+                .navigationBarTitleDisplayMode(title.isEmpty ? .inline : .large)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

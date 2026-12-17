@@ -11,6 +11,8 @@ final class Session: ObservableObject {
     @Published private(set) var pets: [PetRef] = []
     @Published private(set) var locked = false
 
+    private(set) var screenID = UUID()
+
     var signedIn: Bool { token != nil }
 
     init() {
@@ -22,6 +24,12 @@ final class Session: ObservableObject {
 
     /// A fresh sign-in: keep it and open the app.
     func adopt(token: String, slug: String, petName: String?) {
+        if let old = self.token, self.slug != slug {
+            DoseReminders.shared.reset()
+            JournalFile.endSession(old)
+            self.petName = nil
+        }
+        if self.token != token { screenID = UUID() }
         self.token = token
         self.slug = slug
         if let petName { self.petName = petName }
@@ -53,13 +61,14 @@ final class Session: ObservableObject {
         guard let token else { return }
         do {
             let reply = try await API.family(token: token)
+            guard self.token == token else { return }
             pets = reply.pets
             if let mine = reply.pets.first(where: { $0.slug == slug }) {
                 petName = mine.name
                 UserDefaults.standard.set(mine.name, forKey: "ks.petName")
             }
         } catch let e as APIError where e.code == "signed_out" {
-            clear()
+            if self.token == token { clear() }
         } catch {
             // offline or a hiccup: stay signed in
         }
@@ -68,6 +77,7 @@ final class Session: ObservableObject {
     func switchTo(_ pet: PetRef) async throws {
         guard let token else { return }
         let reply = try await API.switchPet(slug: pet.slug, token: token)
+        guard self.token == token else { return }
         adopt(token: reply.token, slug: reply.slug ?? pet.slug, petName: pet.name)
     }
 
@@ -84,11 +94,14 @@ final class Session: ObservableObject {
     }
 
     func signOut() async {
-        if let token { _ = try? await API.signOut(token: token) }
+        let old = token
         clear()
+        if let old { _ = try? await API.signOut(token: old) }
     }
 
     private func clear() {
+        DoseReminders.shared.reset()
+        JournalFile.endSession(token)
         token = nil
         slug = nil
         petName = nil

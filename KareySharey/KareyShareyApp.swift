@@ -1,8 +1,9 @@
 import SwiftUI
 
 @main
+@MainActor
 struct KareyShareyApp: App {
-    @StateObject private var doses = DoseStore()
+    init() { DoseReminders.shared.install() }
     @StateObject private var session = Session()
 
     var body: some Scene {
@@ -13,10 +14,9 @@ struct KareyShareyApp: App {
                 } else if session.locked {
                     LockView()
                 } else {
-                    RootView()
+                    RootView().id(session.screenID)
                 }
             }
-            .environmentObject(doses)
             .environmentObject(session)
             .tint(Theme.blue)
             .preferredColorScheme(.light)
