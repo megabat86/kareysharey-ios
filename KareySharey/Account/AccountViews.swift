@@ -61,6 +61,11 @@ struct AccountSheet: View {
                             }
                         }
                     }
+                    Text(ReleaseInfo.description)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(Theme.sub)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier(ReleaseInfo.marker)
                     if let error {
                         Text(error)
                             .font(.subheadline.weight(.semibold))

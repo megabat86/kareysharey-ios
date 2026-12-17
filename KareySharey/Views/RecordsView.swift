@@ -3,7 +3,7 @@ import PDFKit
 import UIKit
 
 @MainActor
-struct RecordsView: View {
+struct NativeRecordsView: View {
     @EnvironmentObject private var session: Session
     @State private var records: [PetRecord]?
     @State private var labs = LabArchive(records: [])
@@ -26,6 +26,7 @@ struct RecordsView: View {
                             Text("Labs").tag(true)
                         }
                         .pickerStyle(.segmented)
+                        .accessibilityIdentifier("kareysharey.records.labs.picker")
                         .padding(.horizontal)
                         .padding(.vertical, 6)
                         if showingLabs {

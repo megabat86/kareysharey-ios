@@ -9,6 +9,7 @@ struct RootView: View {
     @ObservedObject private var reminders = DoseReminders.shared
     @State private var tab = 1
     @State private var groupReview: DoseBatch?
+    @State private var calculator: PetCalculator?
 
     var body: some View {
         TabView(selection: $tab) {
@@ -16,12 +17,25 @@ struct RootView: View {
                 .tabItem { Label("Home", systemImage: "house") }.tag(0)
             UpcomingView()
                 .tabItem { Label("Upcoming", systemImage: "clock") }.tag(1)
-            RecordsView()
+            NativeRecordsView()
                 .tabItem { Label("Records", systemImage: "folder") }.tag(2)
-            FactoryView()
+            NativeFactoryView()
                 .tabItem { Label("Factory", systemImage: "photo.on.rectangle") }.tag(3)
-            CalculatorsView()
+            InAppCalculatorsView()
                 .tabItem { Label("Calculators", systemImage: "plus.forwardslash.minus") }.tag(4)
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            guard let destination = AppDestination(shortcut: url) else { return .systemAction }
+            switch destination {
+            case .records: tab = 2
+            case .factory: tab = 3
+            case .feeding: calculator = .feeding
+            case .toxin: calculator = .toxin
+            }
+            return .handled
+        })
+        .sheet(item: $calculator) { tool in
+            NavigationStack { CalculatorPage(tool: tool) }
         }
         .sheet(item: $doses.selection) { med in
             DoseReview(med: med).environmentObject(doses)

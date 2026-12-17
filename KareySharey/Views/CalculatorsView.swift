@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import WebKit
 
-struct CalculatorsView: View {
+struct InAppCalculatorsView: View {
     var body: some View {
         Screen("Calculators") {
             List {
@@ -32,7 +32,7 @@ struct CalculatorsView: View {
     }
 }
 
-private enum PetCalculator: String, CaseIterable, Identifiable {
+enum PetCalculator: String, CaseIterable, Identifiable {
     case feeding = "weight.kareysharey.com"
     case toxin = "tox.kareysharey.com"
 
@@ -101,7 +101,7 @@ private enum PetCalculator: String, CaseIterable, Identifiable {
 }
 
 @MainActor
-private struct CalculatorPage: View {
+struct CalculatorPage: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model: CalculatorHost
 
@@ -119,6 +119,7 @@ private struct CalculatorPage: View {
             }
             ZStack {
                 CalculatorSurface(webView: model.webView)
+                    .accessibilityIdentifier("kareysharey.calculators.in.app")
                     .opacity(model.ready ? 1 : 0)
                     .allowsHitTesting(model.ready)
                     .accessibilityHidden(!model.ready)

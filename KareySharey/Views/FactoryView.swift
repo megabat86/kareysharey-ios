@@ -3,7 +3,7 @@ import ImageIO
 import UIKit
 
 @MainActor
-struct FactoryView: View {
+struct NativeFactoryView: View {
     @EnvironmentObject private var session: Session
 
     var body: some View {
@@ -70,6 +70,7 @@ private struct FactoryGallery: View {
                 tiles
             }
         }
+        .accessibilityIdentifier("kareysharey.factory.photo.gallery")
         .searchable(text: $filter.query, prompt: "Date, place, scene or notes")
         .task { if photos == nil { await reload() } }
         .task(id: filter) {

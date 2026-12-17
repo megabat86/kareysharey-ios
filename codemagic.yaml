@@ -33,14 +33,22 @@ workflows:
         script: |
           sed -i '' "s/CURRENT_PROJECT_VERSION: .*/CURRENT_PROJECT_VERSION: \"${PROJECT_BUILD_NUMBER:-1}\"/" project.yml
           grep CURRENT_PROJECT_VERSION project.yml
+      - name: Verify checkout and stamp the source revision
+        script: python3 Tests/Packaging/check_release.py stamp
       - name: Generate the Xcode project
         script: xcodegen generate
       - name: Apply signing profiles
         script: xcode-project use-profiles
       - name: Build the app
         script: xcode-project build-ipa --project "$XCODE_PROJECT" --scheme "$XCODE_SCHEME"
+      - name: Check native screens and build identity in the exported app
+        script: |
+          set -e
+          python3 Tests/Packaging/check_release.py verify
+          mkdir -p build/verified
+          mv build/ios/ipa/*.ipa build/verified/
     artifacts:
-      - build/ios/ipa/*.ipa
+      - build/verified/*.ipa
       - /tmp/xcodebuild_logs/*.log
     publishing:
       app_store_connect:

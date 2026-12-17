@@ -37,3 +37,13 @@ The ER card groups vaccination names, excludes unrecognized lines, and combines 
 
     swiftc -swift-version 5 KareySharey/Service/*.swift KareySharey/Views/RecordsService.swift KareySharey/Views/LabSeries.swift KareySharey/Views/ERProfile.swift KareySharey/Views/ERPrevention.swift Tests/ER/ERChecks.swift -o /tmp/erchecks
     /tmp/erchecks
+
+## Verify a TestFlight release
+
+The person icon opens Account. The version, installed build number and abbreviated source revision appear below the pet selector. This lets testers identify the app that is actually open.
+
+Codemagic stamps the checkout before XcodeGen. It inspects the exported executable for the revision and the in-app Records, Factory and calculator identifiers. Only a matching package is moved to the publishing folder. These checks complement on-device testing. They do not exercise live services or screen taps.
+
+    python3 -B -m unittest discover -s Tests/Packaging
+    swiftc KareySharey/ReleaseInfo.swift Tests/Navigation/NavigationChecks.swift -o /tmp/navchecks
+    /tmp/navchecks
