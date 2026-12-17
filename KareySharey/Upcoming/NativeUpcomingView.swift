@@ -201,20 +201,23 @@ struct NativeUpcomingView: View {
     }
 
     private func medicationGroup(_ group: UpcomingAgenda.Group, agenda: UpcomingAgenda, now: Date) -> some View {
-        let isNext = group.id == .next
+        let isNext = group.kind == .next
         return VStack(alignment: .leading, spacing: 8) {
-            if !isNext {
-                sectionTitle(group.id)
+            if group.kind == .later, let date = group.medications.first?.nextDue {
+                Label("Later · " + TimeLabel.stamp(date, now: now, calendar: calendar), systemImage: "clock")
+                    .font(.headline).padding(.leading, 4).accessibilityAddTraits(.isHeader)
+            } else if !isNext {
+                sectionTitle(group.kind)
             }
             VStack(alignment: .leading, spacing: 0) {
                 if isNext, let date = group.medications.first?.nextDue {
-                    nextHeader(date: date, now: now)
+                    nextHeader(date: date, now: now, count: group.medications.count)
                 }
                 ForEach(group.medications) { med in
                     if med.id != group.medications.first?.id {
                         Rectangle().fill(DoseTheme.rule).frame(height: 1).padding(.leading, 16)
                     }
-                    medRow(med, kind: group.id, last: agenda.mostRecent[med.id], now: now)
+                    medRow(med, kind: group.kind, last: agenda.mostRecent[med.id], now: now)
                 }
             }
             .background(DoseTheme.paper)
@@ -246,11 +249,13 @@ struct NativeUpcomingView: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func nextHeader(date: Date, now: Date) -> some View {
+    private func nextHeader(date: Date, now: Date, count: Int) -> some View {
         let dueNow = calendar.isDate(date, equalTo: now, toGranularity: .minute)
-        let label = Label(dueNow ? "Due now" : "Up next", systemImage: "clock.fill")
+        let title = dueNow ? "Due now" : (date < now ? "Past due" : "Up next")
+        let label = Label(count > 1 ? "\(count) doses" : title, systemImage: "clock.fill")
             .font(.headline)
-        let time = Text(TimeLabel.stamp(date, now: now, calendar: calendar, today: true))
+        let first = TimeLabel.stamp(date, now: now, calendar: calendar, today: true)
+        let time = Text(count > 1 ? "First · \(first)" : first)
             .font(.system(.headline, design: .rounded, weight: .bold)).monospacedDigit()
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
@@ -290,7 +295,11 @@ struct NativeUpcomingView: View {
                         Text("A newer dose was logged. Refresh to check the next time.")
                             .font(.subheadline.weight(.semibold)).foregroundStyle(DoseTheme.amber)
                     }
-                    medicationLine(med.name, date: kind == .next ? nil : due, overdue: kind == .overdue, now: now)
+                    let isPast = due.map { $0 < now && !calendar.isDate($0, equalTo: now, toGranularity: .minute) } ?? false
+                    medicationLine(med.name, date: due, overdue: isPast, now: now)
+                    if isPast {
+                        Text("Past due").font(.footnote.bold()).foregroundStyle(DoseTheme.amber)
+                    }
                     if !description.isEmpty {
                         Text(description).font(.subheadline).foregroundStyle(DoseTheme.muted)
                     }

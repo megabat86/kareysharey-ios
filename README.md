@@ -2,7 +2,9 @@
 
 The native app for KareySharey: pet medical records, doses, the photo Factory and the calculators in one place. Free to anyone.
 
-This first version is the shell: the five tabs, the shared top bar, and a working Upcoming dose list on sample data. It does not yet sign in or talk to a KareySharey account.
+Upcoming uses the signed-in pet’s schedule and dose history. Each group spans up to 60 minutes from the first scheduled time. Individual times remain visible. Review the checked entries, add another if needed and confirm only doses already given. As-needed doses are never selected automatically.
+
+The app saves the selection once on the device, then reconciles each dose separately with the owner API. Unchecked entries retain their reminders. Entries needing review stay visible in Upcoming.
 
 ## How it builds
 

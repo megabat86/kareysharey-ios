@@ -8,10 +8,12 @@ struct UpcomingAgenda {
     }
 
     struct Group: Identifiable {
-        let id: Kind
+        var id: String { "\(kind)-\(medications.first?.id ?? "")" }
+        let kind: Kind
         let medications: [Medication]
     }
 
+    static let window: TimeInterval = 60 * 60
     let groups: [Group]
     let mostRecent: [String: Date]
     let appointments: [Appointment]
@@ -36,7 +38,9 @@ struct UpcomingAgenda {
         }
         var buckets: [Kind: [Medication]] = [:]
         let minuteStart = calendar.dateInterval(of: .minute, for: now)?.start ?? now
-        var firstUpcoming: Date?
+        // Each group ends one hour after its FIRST due time. Avoid rolling
+        // 10:00 → 10:43 → 11:26 into a single, ever-widening group.
+        var clusters: [[Medication]] = []
         for med in ordered {
             let kind: Kind
             if failed.contains(med.id) {
@@ -48,24 +52,32 @@ struct UpcomingAgenda {
             } else if let due = med.nextDue {
                 if let logged = last[med.id], logged >= due {
                     kind = .inconsistent
-                } else if due < minuteStart {
+                } else if due < now.addingTimeInterval(-Self.window) {
                     kind = .overdue
-                } else if let first = firstUpcoming {
-                    kind = calendar.isDate(first, equalTo: due, toGranularity: .minute) ? .next : .later
                 } else {
-                    firstUpcoming = due
-                    kind = .next
+                    if let first = clusters.last?.first?.nextDue,
+                       due.timeIntervalSince(first) <= Self.window {
+                        clusters[clusters.count - 1].append(med)
+                    } else {
+                        clusters.append([med])
+                    }
+                    continue
                 }
             } else {
                 kind = .unknown
             }
             buckets[kind, default: []].append(med)
         }
-        let order: [Kind] = [.failed, .inconsistent, .overdue, .next, .later, .pending, .unknown, .asNeeded]
-        groups = order.compactMap { kind in
-            guard let meds = buckets[kind], !meds.isEmpty else { return nil }
-            return Group(id: kind, medications: meds)
+        func sections(_ order: [Kind]) -> [Group] {
+            order.compactMap { kind in
+                guard let meds = buckets[kind], !meds.isEmpty else { return nil }
+                return Group(kind: kind, medications: meds)
+            }
         }
+        let timed = clusters.enumerated().map { index, meds in
+            Group(kind: index == 0 ? .next : .later, medications: meds)
+        }
+        groups = sections([.failed, .inconsistent, .overdue]) + timed + sections([.pending, .unknown, .asNeeded])
         appointments = snapshot.appointments.filter { $0.date >= minuteStart }.sorted { $0.date < $1.date }
     }
 }
@@ -84,9 +96,10 @@ struct DoseBatch: Identifiable {
         let agenda = UpcomingAgenda(snapshot: snapshot, now: now, calendar: calendar,
                                     pending: pending, failed: failed)
         available = agenda.groups.filter {
-            [.overdue, .next, .later, .asNeeded].contains($0.id)
+            [.overdue, .next, .later, .asNeeded].contains($0.kind)
         }.flatMap(\.medications)
-        suggested = Set(available.compactMap { med -> String? in
+        let next = agenda.groups.first { $0.kind == .next }?.medications ?? []
+        suggested = Set(next.compactMap { med -> String? in
             guard !stale, !med.asNeeded, let due = med.nextDue,
                   abs(due.timeIntervalSince(now)) <= 3600,
                   (snoozed[med.id] ?? .distantPast) <= now,
@@ -115,7 +128,11 @@ struct DoseBatch: Identifiable {
             return "Another entry is within an hour. Check for a duplicate."
         }
         if let latest = history.max(), date < latest { return "A newer dose is already on record." }
-        if let due = med.nextDue, date < due { return "Earlier than scheduled" }
+        if let due = med.nextDue, date < due {
+            let minutes = Int(floor(due.timeIntervalSince1970 / 60) - floor(date.timeIntervalSince1970 / 60))
+            if minutes > 0 && minutes < 60 { return "\(minutes) min earlier than scheduled" }
+            if minutes > 0 { return "Earlier than scheduled" }
+        }
         return nil
     }
 }

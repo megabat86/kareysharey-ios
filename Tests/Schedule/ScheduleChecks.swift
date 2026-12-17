@@ -12,14 +12,36 @@ struct ScheduleChecks {
                        lastDose: now.addingTimeInterval(Double(last)),
                        nextDue: due.map { now.addingTimeInterval(Double($0)) })
         }
-        let meds = [med(1, -300), med(2, 0), med(3, 1), med(4, 3600), med(5, 7200), med(6, nil), med(7, nil, prn: true)]
+        let meds = [med(1, -300), med(2, 0), med(3, 1), med(4, 3300), med(5, 7200), med(6, nil), med(7, nil, prn: true)]
         func snapshot(_ list: [Medication], _ rows: [Dose] = []) -> UpcomingSnapshot {
             UpcomingSnapshot(pet: pet, medications: list, doses: rows, appointments: [], fetchedAt: now)
         }
         let fresh = snapshot(meds)
         let agenda = UpcomingAgenda(snapshot: fresh, now: now, calendar: .current, pending: [], failed: [])
-        precondition(agenda.groups.map(\.id) == [.overdue, .next, .later, .unknown, .asNeeded])
-        precondition(agenda.groups[1].medications.map(\.id) == ["2", "3"])
+        precondition(agenda.groups.map(\.kind) == [.next, .later, .unknown, .asNeeded])
+        precondition(agenda.groups[0].medications.map(\.id) == ["1", "2", "3", "4"])
+        let six = med(10, 0)
+        let eight = Medication(id: "11", name: "Eight", strength: "", presentation: "",
+                               perDose: 1, intervalHours: 8, asNeeded: false,
+                               lastDose: now.addingTimeInterval(43 * 60 - 8 * 3600),
+                               nextDue: now.addingTimeInterval(43 * 60))
+        let mixed = snapshot([med(12, 86 * 60), eight, six, med(13, 3600), med(14, 3601), med(15, -7200, -28800)])
+        let grouped = UpcomingAgenda(snapshot: mixed, now: now, calendar: .current, pending: [], failed: [])
+        precondition(grouped.groups.map(\.kind) == [.overdue, .next, .later])
+        precondition(grouped.groups[1].medications == [six, eight, med(13, 3600)])
+        precondition(grouped.groups[2].medications.map(\.id) == ["14", "12"])
+        let mixedBatch = DoseBatch(snapshot: mixed, now: now, calendar: .current, pending: [],
+                                   failed: [], snoozed: [:], stale: false)
+        precondition(mixedBatch.suggested == ["10", "11", "13"])
+        precondition(mixedBatch.caution(eight, at: now) == "43 min earlier than scheduled")
+        let after = UpcomingAgenda(snapshot: mixed, now: now.addingTimeInterval(2700),
+                                   calendar: .current, pending: [], failed: [])
+        precondition(after.groups[1].medications == grouped.groups[1].medications)
+        let second = DoseBatch(snapshot: mixed, now: now.addingTimeInterval(2700), calendar: .current,
+                               pending: [], failed: [], snoozed: [:], stale: false)
+        precondition(second.suggested == mixedBatch.suggested)
+        precondition(Set(after.groups.map(\.id)).count == after.groups.count)
+        print("Passed 6h / 8h, 43-minute, inclusive hour, no chaining, pending and overdue grouping checks")
         precondition(agenda.groups.flatMap(\.medications).count == 7)
         let batch = DoseBatch(snapshot: fresh, now: now, calendar: .current, pending: [],
                               failed: [], snoozed: [:], stale: false)

@@ -87,7 +87,7 @@ final class DoseReminders: ObservableObject {
     private func registerCategory() async {
         var categories = await center.notificationCategories()
         categories = categories.filter { $0.identifier != DoseAction.category }
-        let review = UNNotificationAction(identifier: DoseAction.review, title: "Review dose",
+        let review = UNNotificationAction(identifier: DoseAction.review, title: "Review doses",
                                           options: [.foreground, .authenticationRequired])
         let snooze = UNNotificationAction(identifier: DoseAction.snooze, title: "Remind in 25 min",
                                           options: [.authenticationRequired])
@@ -291,6 +291,8 @@ final class DoseReminders: ObservableObject {
         let content = UNMutableNotificationContent()
         content.title = "Medication reminder"
         content.body = "Open Upcoming to review the schedule and last log."
+        // Keep unchecked alerts live, but stack them together on the lock screen.
+        content.threadIdentifier = DoseAction.category
         content.categoryIdentifier = DoseAction.category
         content.sound = .default
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, delay), repeats: false)

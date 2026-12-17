@@ -91,7 +91,7 @@ struct GroupDoseReview: View {
                 ForEach(suggested) { med in choice(med) }
             } header: {
                 HStack {
-                    Text("Within an hour of now")
+                    Text("Grouped doses")
                     Spacer()
                     Button(batch.suggested.isSubset(of: selected) ? "Clear group" : "Select group") {
                         if batch.suggested.isSubset(of: selected) { selected.subtract(batch.suggested) }

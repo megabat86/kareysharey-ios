@@ -7,6 +7,7 @@ struct RootView: View {
     @StateObject private var doses = DoseStore()
     @ObservedObject private var reminders = DoseReminders.shared
     @State private var tab = 1
+    @State private var groupReview: DoseBatch?
 
     var body: some View {
         TabView(selection: $tab) {
@@ -23,6 +24,9 @@ struct RootView: View {
         }
         .sheet(item: $doses.selection) { med in
             DoseReview(med: med).environmentObject(doses)
+        }
+        .sheet(item: $groupReview) { batch in
+            GroupDoseReview(batch: batch).environmentObject(doses)
         }
         .environmentObject(doses)
         .task(id: phase) {
@@ -43,7 +47,14 @@ struct RootView: View {
         guard let id = reminders.reviewID, let snapshot = doses.snapshot,
               !doses.stale, !doses.syncing else { return }
         tab = 1
-        doses.selection = snapshot.medications.first(where: { $0.id == id })
+        let batch = DoseBatch(snapshot: snapshot, now: Date(), calendar: .current,
+                              pending: Set(doses.pending.keys), failed: doses.failed,
+                              snoozed: reminders.snoozed, stale: doses.stale)
+        if batch.suggested.count > 1, batch.suggested.contains(id) {
+            groupReview = batch
+        } else {
+            doses.selection = snapshot.medications.first(where: { $0.id == id })
+        }
         reminders.consumeReview()
     }
 }
