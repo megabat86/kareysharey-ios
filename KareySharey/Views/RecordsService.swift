@@ -47,6 +47,7 @@ struct PetRecord: Identifiable, Sendable {
     let notes: String
     let amount: String?
     let files: [RecordFile]
+    let labs: [LabResult]
     let details: [Detail]
     let number: String?
     let searchable: String
@@ -74,6 +75,8 @@ struct PetRecord: Identifiable, Sendable {
         vet = field(row["vet"]) ?? ""
         notes = field(row["notes"]) ?? ""
         amount = money(row["amount"])
+        labs = LabResult.read(row["labs"], ownerID: ownerID, recordID: identifier,
+                              date: date, clinic: clinic, vet: vet, notes: notes)
 
         var docs = [RecordFile]()
         if let key = field(row["fileKey"]) {

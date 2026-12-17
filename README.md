@@ -21,3 +21,12 @@ Upcoming reads the signed-in pet’s linked reminder state and all recorded admi
 History opens as a table in portrait or a scrollable timeline in landscape. Export builds a PDF on this device. A user can save it to Files, share it or review it in Mail. The report uses confirmed history and labels missing amounts.
 
 Records and the emergency card use the signed-in pet’s owner data. Factory respects gallery privacy filtering. Calculators run the original online tools in isolated in-app views, without sharing the owner token.
+
+## Lab history
+
+Open Records and choose Labs. Panels include test results from every record category. Tap a result to see its trend, or switch to By test to find the latest result for each test and unit. A tap or drag on the plot selects a date. The chart uses the latest complete reference interval for shading. Each history row uses the interval saved with that result. Text and missing values stay in the list. Open a row to review the report and its attachments.
+
+The lab tests use synthetic records. Run them from the project root with Swift.
+
+    swiftc -swift-version 5 KareySharey/Service/*.swift KareySharey/Views/RecordsService.swift KareySharey/Views/LabSeries.swift Tests/Labs/LabChecks.swift -o /tmp/labchecks
+    /tmp/labchecks

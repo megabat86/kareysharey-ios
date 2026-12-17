@@ -6,6 +6,8 @@ import UIKit
 struct RecordsView: View {
     @EnvironmentObject private var session: Session
     @State private var records: [PetRecord]?
+    @State private var labs = LabArchive(records: [])
+    @State private var showingLabs = false
     @State private var query = ""
     @State private var category = ""
     @State private var filesOnly = false
@@ -18,7 +20,21 @@ struct RecordsView: View {
         Screen("Records") {
             Group {
                 if let records {
-                    index(records)
+                    VStack(spacing: 0) {
+                        Picker("Records view", selection: $showingLabs) {
+                            Text("Records").tag(false)
+                            Text("Labs").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal)
+                        .padding(.vertical, 6)
+                        if showingLabs {
+                            LabsView(archive: labs, problem: problem)
+                                .refreshable { await refresh() }
+                        } else {
+                            index(records)
+                        }
+                    }
                 } else if let problem {
                     RecordsErrorView(message: problem) { retry += 1 }
                 } else {
@@ -72,7 +88,7 @@ struct RecordsView: View {
             }
             ForEach(matches) { record in
                 NavigationLink {
-                    RecordDetail(record: record)
+                    RecordDetail(record: record, archive: labs)
                 } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
@@ -114,6 +130,7 @@ struct RecordsView: View {
             let loaded = try await RecordsService().records(token: token)
             guard !Task.isCancelled, requestID == id, token == session.token else { return }
             records = loaded
+            labs = LabArchive(records: loaded)
             fetched = Date()
         } catch {
             guard !Task.isCancelled, requestID == id, token == session.token else { return }
@@ -124,8 +141,9 @@ struct RecordsView: View {
     }
 }
 
-private struct RecordDetail: View {
+struct RecordDetail: View {
     let record: PetRecord
+    let archive: LabArchive
 
     var body: some View {
         List {
@@ -163,7 +181,14 @@ private struct RecordDetail: View {
                     Text(record.notes).textSelection(.enabled)
                 }
             }
-            ForEach(record.details) { section in
+            if !record.labs.isEmpty {
+                Section("Lab results") {
+                    ForEach(record.labs) { result in
+                        LabResultLink(result: result, archive: archive)
+                    }
+                }
+            }
+            ForEach(record.details.filter { record.labs.isEmpty || $0.title != "Lab results" }) { section in
                 Section(section.title) {
                     ForEach(section.lines.indices, id: \.self) { index in
                         Text(section.lines[index]).textSelection(.enabled)
