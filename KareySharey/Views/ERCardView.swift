@@ -19,7 +19,9 @@ struct ERCardView: View {
         NavigationStack {
             Group {
                 if let profile = cache.profile, session.token?.hasPrefix(profile.petID + ".") == true {
-                    card(profile)
+                    GeometryReader { bounds in
+                        card(profile, wide: bounds.size.width > 560)
+                    }
                 } else if failed {
                     ContentUnavailableView {
                         Label("ER card unavailable", systemImage: "cross.case")
@@ -75,7 +77,7 @@ struct ERCardView: View {
         }
     }
 
-    private func card(_ profile: ERProfile) -> some View {
+    private func card(_ profile: ERProfile, wide: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if failed {
@@ -95,19 +97,8 @@ struct ERCardView: View {
                 panel("Insurance", icon: "shield.fill") {
                     contact(profile.insurance)
                 }
-                medications(profile.petID)
-                if !profile.vaccines.isEmpty {
-                    panel("Vaccination and prevention", icon: "syringe.fill") {
-                        ForEach(profile.vaccines, id: \.name) { vaccine in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(vaccine.name).bold()
-                                if let day = vaccine.given { Text("Recorded \(day)") }
-                                if let day = vaccine.due { Text("Next due \(day)") }
-                            }
-                            .font(.subheadline)
-                        }
-                    }
-                }
+                medications(profile)
+                ERPreventionSection(profile: profile, wide: wide)
             }
             .padding(16)
             .foregroundStyle(Theme.ink)
@@ -169,15 +160,17 @@ struct ERCardView: View {
     }
 
     @ViewBuilder
-    private func medications(_ petID: String) -> some View {
-        panel("Tracked medications", icon: "pills.fill") {
-            if let snapshot = doses.journal?.cached, snapshot.pet.id == petID {
-                let active = snapshot.medications.filter { !$0.isPaused }
+    private func medications(_ profile: ERProfile) -> some View {
+        let preventatives = profile.vaccines.filter { $0.cadence != nil }
+        let keys = Set(preventatives.map { ERPrevention.key($0.name) })
+        panel("Current medications & preventatives", icon: "pills.fill") {
+            if let snapshot = doses.journal?.cached, snapshot.pet.id == profile.petID {
+                let active = snapshot.medications.filter { !$0.isPaused && !keys.contains(ERPrevention.key($0.name)) }
                 if doses.stale {
                     Label("Saved schedule from \(snapshot.fetchedAt.formatted(date: .abbreviated, time: .shortened))",
                           systemImage: "icloud.slash").foregroundStyle(Theme.alert)
                 }
-                if active.isEmpty { Text("No active medications in the tracker.") }
+                if active.isEmpty { Text("No daily medications.") }
                 ForEach(active) { med in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(med.name).font(.body.bold())
@@ -195,6 +188,10 @@ struct ERCardView: View {
                 }
             } else {
                 Text("Medication list unavailable. Check Upcoming.")
+            }
+            ForEach(preventatives.indices, id: \.self) { i in
+                Divider()
+                ERPreventativeRow(item: preventatives[i])
             }
         }
     }

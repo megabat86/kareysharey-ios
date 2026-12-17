@@ -30,3 +30,10 @@ The lab tests use synthetic records. Run them from the project root with Swift.
 
     swiftc -swift-version 5 KareySharey/Service/*.swift KareySharey/Views/RecordsService.swift KareySharey/Views/LabSeries.swift Tests/Labs/LabChecks.swift -o /tmp/labchecks
     /tmp/labchecks
+
+## ER vaccination and prevention status
+
+The ER card groups vaccination names, excludes unrecognized lines, and combines current due dates with tracked preventatives. The table shows the item, next due date and current status. All original entries remain in Records. Open the certificate preview to review the document, optionally remove owner contact details, save to Files or share.
+
+    swiftc -swift-version 5 KareySharey/Service/*.swift KareySharey/Views/RecordsService.swift KareySharey/Views/LabSeries.swift KareySharey/Views/ERProfile.swift KareySharey/Views/ERPrevention.swift Tests/ER/ERChecks.swift -o /tmp/erchecks
+    /tmp/erchecks

@@ -15,11 +15,6 @@ struct ERProfile: Sendable {
             return URL(string: "tel:" + (phone.hasPrefix("+") ? "+" : "") + digits)
         }
     }
-    struct Vaccination: Sendable {
-        let name: String
-        var given: String?
-        var due: String?
-    }
     let petID: String
     let name: String
     let nickname: String?
@@ -48,7 +43,7 @@ struct ERProfile: Sendable {
         return try Self(data: data, token: token)
     }
 
-    init(data: Data, token: String) throws {
+    init(data: Data, token: String, now: Date = Date()) throws {
         typealias Object = [String: Any]
         func value(_ key: String, in row: Object) -> String? {
             let raw = (row[key] as? String) ?? (row[key] as? NSNumber)?.stringValue
@@ -59,7 +54,7 @@ struct ERProfile: Sendable {
               let pet = body["pet"] as? Object, let id = value("id", in: pet),
               token.hasPrefix(id + "."), let petName = value("name", in: pet),
               let care = pet["care"] as? Object else { throw KareyAPIError.invalidResponse }
-        fetchedAt = Date()
+        fetchedAt = now
         petID = id
         name = petName
         nickname = value("nickname", in: pet)
@@ -113,9 +108,11 @@ struct ERProfile: Sendable {
         }
         contacts = list
 
-        let records = body["records"] as? [Object] ?? []
+        let records = (body["records"] as? [Object] ?? []).filter { row in
+            let owner = value("petId", in: row) ?? value("pet_id", in: row)
+            return owner == nil || owner == id
+        }
         var weights = [String: Double]()
-        var shots = [String: Vaccination]()
         func day(_ key: String, _ row: Object) -> String? {
             guard let stamp = value(key, in: row), stamp.count == 10,
                   stamp.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else { return nil }
@@ -128,23 +125,13 @@ struct ERProfile: Sendable {
         }
         for record in records {
             for row in record["weights"] as? [Object] ?? [] { readWeight("lb", row) }
-            for entry in record["vaccines"] as? [Object] ?? [] {
-                guard let label = value("name", in: entry) else { continue }
-                let key = label.lowercased()
-                var shot = shots[key] ?? Vaccination(name: label)
-                if (entry["reminder"] as? Bool) != true, let stamp = day("date", record), stamp > (shot.given ?? "") {
-                    shot.given = stamp
-                }
-                if let next = day("nextDue", entry), next > (shot.due ?? "") { shot.due = next }
-                if shot.given != nil || shot.due != nil { shots[key] = shot }
-            }
         }
         // Measurements recorded at the visit take priority over historical chart imports.
         for record in records { readWeight("weight", record) }
         if let date = weights.keys.max(), let lb = weights[date] {
             weight = String(format: "%.1f kg  ·  %.1f lb", lb * 0.45359237, lb) + "  ·  " + date
         } else { weight = nil }
-        vaccines = shots.values.sorted { ($0.due ?? "9999", $0.name) < ($1.due ?? "9999", $1.name) }
+        vaccines = ERPrevention.summary(records: records, care: care, now: now)
     }
 }
 
