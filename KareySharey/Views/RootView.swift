@@ -7,7 +7,8 @@ struct RootView: View {
     @StateObject private var doses = DoseStore()
     @StateObject private var emergency = ERCardCache()
     @ObservedObject private var reminders = DoseReminders.shared
-    @State private var tab = 1
+    @State private var tab = 0
+    @State private var undoError: String?
     @State private var groupReview: DoseBatch?
     @State private var calculator: PetCalculator?
 
@@ -24,6 +25,21 @@ struct RootView: View {
             InAppCalculatorsView()
                 .tabItem { Label("Calculators", systemImage: "plus.forwardslash.minus") }.tag(4)
         }
+        .safeAreaInset(edge: .bottom) {
+            if let saved = doses.receipt {
+                HStack {
+                    Text("\(saved.entries.count == 1 ? "Dose" : "\(saved.entries.count) doses") logged · \(saved.time.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                    Button("Undo") { undoError = doses.undo(saved) }
+                        .frame(minHeight: 44)
+                }
+                .padding(.horizontal).background(.regularMaterial)
+            }
+        }
+        .alert("Couldn’t undo", isPresented: Binding(
+            get: { undoError != nil }, set: { if !$0 { undoError = nil } }
+        )) { Button("OK") { undoError = nil } } message: { Text(undoError ?? "") }
         .environment(\.openURL, OpenURLAction { url in
             guard let destination = AppDestination(shortcut: url) else { return .systemAction }
             switch destination {

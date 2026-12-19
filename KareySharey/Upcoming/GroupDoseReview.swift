@@ -11,7 +11,6 @@ struct GroupDoseReview: View {
     @State private var selected: Set<String>
     @State private var extrasOpen: Bool
     @State private var time = DoseTime()
-    @State private var reviewTime: Date?
     @State private var message: String?
     @State private var saving = false
     @State private var drafts: [String: DoseDraft]
@@ -39,11 +38,7 @@ struct GroupDoseReview: View {
             List {
                 Section {
                     Label(batch.snapshot.pet.name, systemImage: "pawprint.fill").font(.headline)
-                    if let reviewTime {
-                        Label(stamp(reviewTime), systemImage: "clock")
-                    } else {
-                        DoseTimePicker(time: $time)
-                    }
+                    DoseTimePicker(time: $time)
                     if store.stale {
                         caution("This saved schedule may be out of date. Entries will wait here until they can sync.")
                     }
@@ -51,38 +46,16 @@ struct GroupDoseReview: View {
                         caution("A selected dose or its history changed. Close this list and review Upcoming again.")
                     }
                 }
-                if let reviewTime {
-                    Section {
-                        ForEach(picked) { med in
-                            VStack(alignment: .leading, spacing: 6) {
-                                details(med, at: reviewTime)
-                                if let draft = drafts[med.id] {
-                                    Text("Given · \(draft.summary)")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(DoseTheme.ink)
-                                }
-                            }
-                        }
-                    } header: {
-                        Text("Confirm \(countLabel)")
-                    } footer: {
-                        Text("Only confirm doses already given. All checked entries will use the same time.")
-                    }
-                } else {
-                    choices
-                }
+                choices
             }
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .background(DoseTheme.canvas)
-            .navigationTitle(reviewTime == nil ? "Choose doses" : "Review doses")
+            .navigationTitle("Log doses")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(reviewTime == nil ? "Cancel" : "Back") {
-                        if reviewTime != nil { reviewTime = nil; message = nil }
-                        else { dismiss() }
-                    }
+                    Button("Cancel") { dismiss() }
                 }
             }
             .safeAreaInset(edge: .bottom) { action }
@@ -95,6 +68,9 @@ struct GroupDoseReview: View {
         let extras = batch.available.filter { !batch.suggested.contains($0.id) }
         if !suggested.isEmpty {
             Section {
+                if sharedTiming, let first = suggested.first {
+                    timing(first).font(.footnote).foregroundStyle(DoseTheme.muted)
+                }
                 ForEach(suggested) { med in choice(med) }
             } header: {
                 HStack {
@@ -172,15 +148,8 @@ struct GroupDoseReview: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(med.name).font(.headline).foregroundStyle(DoseTheme.ink)
             if !med.productLabel.isEmpty { Text(med.productLabel).font(.subheadline) }
-            if med.isPaused {
-                Text("Schedule off").font(.subheadline)
-            } else if med.asNeeded {
-                Text("As needed").font(.subheadline)
-            } else if let due = med.nextDue {
-                Text("Scheduled · \(stamp(due))").font(.subheadline)
-            }
-            if let last = med.lastDose { Text("Last logged · \(stamp(last))").font(.footnote) }
-            if let reason = batch.caution(med, at: date) { caution(reason) }
+            if !sharedTiming || !batch.suggested.contains(med.id) { timing(med).font(.footnote) }
+            if time.valid, let reason = batch.caution(med, at: date) { caution(reason) }
         }
         .foregroundStyle(DoseTheme.muted)
         .fixedSize(horizontal: false, vertical: true)
@@ -192,35 +161,42 @@ struct GroupDoseReview: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var countLabel: String { selected.count == 1 ? "1 dose" : "\(selected.count) doses" }
+    private var sharedTiming: Bool {
+        let meds = batch.available.filter { batch.suggested.contains($0.id) }
+        guard meds.count > 1, let first = meds.first, first.nextDue != nil else { return false }
+        return meds.allSatisfy { !$0.isPaused && !$0.asNeeded &&
+            $0.nextDue == first.nextDue && $0.lastDose == first.lastDose }
+    }
+
+    @ViewBuilder private func timing(_ med: Medication) -> some View {
+        if med.isPaused { Text("Schedule off") }
+        else if med.asNeeded { Text("As needed") }
+        else if let due = med.nextDue { Text("Scheduled · \(stamp(due))") }
+        if let last = med.lastDose { Text("Last logged · \(stamp(last))") }
+    }
 
     private var action: some View {
-        let disabled = selected.isEmpty || saving || changed || invalid != nil
+        let disabled = !time.valid || selected.isEmpty || saving || changed || invalid != nil
         return VStack(spacing: 6) {
             if let invalid { caution("Check the dose details for \(invalid.name).") }
             if let message { caution(message) }
             Button {
-                guard !saving, !changed, !selected.isEmpty, invalid == nil else { return }
-                if let reviewTime {
-                    let given = drafts.filter { selected.contains($0.key) }.compactMapValues { $0.details }
-                    guard given.count == selected.count else { message = "Check the selected doses."; return }
-                    saving = true
-                    if let error = store.recordGroup(picked, at: reviewTime, details: given) {
-                        saving = false
-                        message = error
-                    } else { dismiss() }
-                } else {
-                    message = nil
-                    reviewTime = time.date(at: Date())
-                }
+                guard !disabled, !saving, !changed else { return }
+                let given = drafts.filter { selected.contains($0.key) }.compactMapValues { $0.details }
+                guard given.count == selected.count else { message = "Check the selected doses."; return }
+                saving = true
+                if let error = store.recordGroup(picked, at: time.date(at: Date()), details: given) {
+                    saving = false
+                    message = error
+                } else { dismiss() }
             } label: {
-                Text(reviewTime == nil ? "Review \(countLabel)" : "Log \(countLabel)")
+                Text(selected.isEmpty ? "Choose doses" : DoseCopy.action(selected.count))
                     .font(.headline).frame(maxWidth: .infinity, minHeight: 52)
-                    .foregroundStyle(DoseTheme.navy)
-                    .background(DoseTheme.butter, in: RoundedRectangle(cornerRadius: 15))
+                    .foregroundStyle(DoseTheme.green)
+                    .background(DoseTheme.nextSurface, in: RoundedRectangle(cornerRadius: 15))
             }
             .buttonStyle(.plain).disabled(disabled).opacity(disabled ? 0.5 : 1)
-            .accessibilityIdentifier(reviewTime == nil ? "group.review" : "group.log")
+            .accessibilityIdentifier("group.log")
         }
         .padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
     }

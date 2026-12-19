@@ -209,8 +209,8 @@ struct DoseReview: View {
                     .font(.headline)
                     .padding(.horizontal, 16).frame(minHeight: 50)
                     .frame(maxWidth: timeline.rows.isEmpty ? .infinity : nil)
-                    .foregroundStyle(DoseTheme.navy)
-                    .background(DoseTheme.butter, in: RoundedRectangle(cornerRadius: 15))
+                    .foregroundStyle(DoseTheme.green)
+                    .background(DoseTheme.nextSurface, in: RoundedRectangle(cornerRadius: 15))
             }
             .buttonStyle(.plain).disabled(busy)
             .accessibilityIdentifier("dose.new")
@@ -253,18 +253,19 @@ struct DoseReview: View {
         return VStack(alignment: .leading, spacing: 12) {
             if !reason.isEmpty { caution(reason) }
             Button {
+                guard time.valid else { return }
                 save(time.date(at: Date()))
             } label: {
                 Label(reason.isEmpty ? "Log as given" : "Review before logging",
                       systemImage: reason.isEmpty ? "checkmark.circle" : "list.clipboard")
                     .font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .foregroundStyle(Theme.onYellow)
-                    .background(Theme.yellow, in: RoundedRectangle(cornerRadius: 14))
+                    .foregroundStyle(DoseTheme.green)
+                    .background(DoseTheme.nextSurface, in: RoundedRectangle(cornerRadius: 14))
             }
             .buttonStyle(.plain)
-            .disabled(draft.details == nil)
-            .opacity(draft.details == nil ? 0.5 : 1)
+            .disabled(!time.valid || draft.details == nil)
+            .opacity(!time.valid || draft.details == nil ? 0.5 : 1)
             .accessibilityIdentifier("dose.log")
         }
     }

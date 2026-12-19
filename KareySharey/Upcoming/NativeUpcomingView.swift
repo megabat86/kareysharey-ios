@@ -91,7 +91,16 @@ enum DoseTheme {
     static let butter = Color(red: 242/255, green: 194/255, blue: 48/255)
     static let navy = Color(red: 32/255, green: 53/255, blue: 74/255)
 
-    static let nextSurface = Theme.adaptive(0xD9F1ED, 0x123D40)
+    static let nextSurface = Theme.adaptive(0xDDF5E6, 0x153E30)
+    static let green = Theme.adaptive(0x12613B, 0xA2EBC0)
+
+    // Presentation only. Keep the schedule and reminder windows unchanged.
+    static func timing(_ late: TimeInterval) -> (ink: Color, fill: Color) {
+        if late > UpcomingAgenda.window { return (Theme.alert, Theme.alertGround) }
+        if late >= 900 { return (amber, attentionSurface) }
+        if late < -UpcomingAgenda.window { return (muted, canvas) }
+        return (green, nextSurface)
+    }
     static let attentionSurface = Theme.adaptive(0xFFF1D8, 0x483822)
 }
 
@@ -219,7 +228,7 @@ struct NativeUpcomingView: View {
             batch = draft
         } label: {
             HStack(spacing: 8) {
-                Label(draft.suggested.count > 1 ? "Log all \(draft.suggested.count) doses" : "Log multiple doses",
+                Label(DoseCopy.action(draft.suggested.count),
                       systemImage: "checklist")
                     .font(.subheadline.weight(.semibold))
                 Spacer(minLength: 0)
@@ -276,7 +285,17 @@ struct NativeUpcomingView: View {
             }
             VStack(alignment: .leading, spacing: 0) {
                 if isNext, let date = group.medications.first?.nextDue {
-                    nextHeader(date: date, now: now, count: group.medications.count)
+                    if group.medications.count > 1 {
+                        Button { batch = draft } label: {
+                            nextHeader(date: date, now: now, count: group.medications.count)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Choose doses and time before saving")
+                        .accessibilityIdentifier("upcoming.count")
+                    } else {
+                        nextHeader(date: date, now: now, count: 1)
+                    }
                     if draft.available.count > 1 {
                         groupButton(draft)
                         Divider().padding(.horizontal, 16)
@@ -307,7 +326,7 @@ struct NativeUpcomingView: View {
         case .failed: (title, symbol, tint) = ("Check these entries", "exclamationmark.circle", DoseTheme.amber)
         case .inconsistent: (title, symbol, tint) = ("Check schedule", "arrow.clockwise", DoseTheme.amber)
         case .pending: (title, symbol, tint) = ("Waiting to sync", "icloud.and.arrow.up", DoseTheme.teal)
-        case .overdue: (title, symbol, tint) = ("Past due", "clock.badge.exclamationmark", DoseTheme.amber)
+        case .overdue: (title, symbol, tint) = ("Past due", "clock.badge.exclamationmark", Theme.alert)
         case .next, .later: (title, symbol, tint) = ("Later", "clock", DoseTheme.ink)
         case .unknown: (title, symbol, tint) = ("Schedule unavailable", "calendar.badge.questionmark", DoseTheme.muted)
         case .paused: (title, symbol, tint) = ("Schedule off", "bell.slash", DoseTheme.muted)
@@ -320,22 +339,22 @@ struct NativeUpcomingView: View {
     }
 
     private func nextHeader(date: Date, now: Date, count: Int) -> some View {
-        let past = date < now
-        let title = count > 1 ? "First of \(count) doses" : "Next dose"
+        let palette = DoseTheme.timing(now.timeIntervalSince(date))
+        let title = count > 1 ? "\(count) doses" : "Next dose"
         let time = TimeLabel.stamp(date, now: now, calendar: calendar)
-        let accent = past ? DoseTheme.amber : DoseTheme.teal
+        let accent = palette.ink
         return VStack(alignment: .leading, spacing: 4) {
-            Label(title, systemImage: past ? "clock.badge.exclamationmark" : "clock")
+            Label(title, systemImage: count > 1 ? "chevron.right.circle" : "clock")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(accent)
-            Text(time)
-                .font(.system(.largeTitle, design: .rounded, weight: .bold))
+            Text(count > 1 ? "First due · " + time : time)
+                .font(.system(.title2, design: .rounded, weight: .bold))
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(past ? DoseTheme.attentionSurface : DoseTheme.nextSurface)
+        .background(palette.fill)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
@@ -408,7 +427,7 @@ struct NativeUpcomingView: View {
             if let date {
                 let time = Text("Due " + TimeLabel.stamp(date, now: now, calendar: calendar))
                     .font(.subheadline.weight(.semibold)).monospacedDigit()
-                    .foregroundStyle(overdue ? DoseTheme.amber : DoseTheme.teal)
+                    .foregroundStyle(DoseTheme.timing(now.timeIntervalSince(date)).ink)
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         title.fixedSize()
@@ -504,7 +523,7 @@ private struct AdministrationClock: View {
             let source = usesDoses ? " · Doses" : ""
             Text(AdministrationLabel.due(delta) + source)
                 .fontWeight(delta <= 0 ? .semibold : .regular)
-                .foregroundStyle(delta < 0 ? DoseTheme.amber : DoseTheme.muted)
+                .foregroundStyle(DoseTheme.timing(-delta).ink)
                 .accessibilityLabel(AdministrationLabel.due(delta, spoken: true) + source)
         }
     }

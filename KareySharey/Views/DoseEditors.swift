@@ -113,11 +113,45 @@ struct DoseTimeline {
     }
 }
 
+enum DoseCopy {
+    static func action(_ count: Int) -> String {
+        switch count {
+        case 0: return "Log multiple doses"
+        case 1: return "Log dose"
+        case 2: return "Log both doses"
+        default: return "Log all \(count) doses"
+        }
+    }
+}
+
 struct DoseTime {
+    var custom = false
+    var input = ""
+    var valid: Bool { !custom || Self.parse(input) != nil }
+
+    static func parse(_ value: String) -> Int? {
+        let raw = value.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.count <= 64 else { return nil }
+        let pattern = #"^(?:([0-9]{1,5})\s*(?:hours?|hrs?|h)\s*)?(?:([0-9]{1,5})\s*(?:minutes?|mins?|m)?)?(?:\s*ago)?$"#
+        guard let re = try? NSRegularExpression(pattern: pattern),
+              let match = re.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)) else { return nil }
+        func number(_ index: Int) -> Int? {
+            guard let range = Range(match.range(at: index), in: raw) else { return nil }
+            return Int(raw[range])
+        }
+        let h = number(1), m = number(2)
+        guard h != nil || m != nil else { return nil }
+        let total = (h ?? 0) * 60 + (m ?? 0)
+        return total < 43200 ? total : nil
+    }
+
     var minutesAgo: Int? = 0
     var exact = Date()
 
     func date(at now: Date) -> Date {
+        if custom, let offset = Self.parse(input) {
+            return now.addingTimeInterval(-Double(offset) * 60)
+        }
         guard let minutesAgo else { return exact }
         return now.addingTimeInterval(-Double(minutesAgo) * 60)
     }
@@ -131,10 +165,10 @@ private struct DoseChip: View {
     var body: some View {
         Button(action: pick) {
             Text(label).font(.subheadline.weight(.semibold))
-                .foregroundStyle(chosen ? DoseTheme.navy : DoseTheme.teal)
+                .foregroundStyle(chosen ? DoseTheme.green : DoseTheme.teal)
                 .padding(.horizontal, 8).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, minHeight: 38)
-                .background(chosen ? DoseTheme.butter : DoseTheme.canvas, in: Capsule())
+                .background(chosen ? DoseTheme.nextSurface : DoseTheme.canvas, in: Capsule())
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -149,28 +183,46 @@ struct DoseTimePicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TimelineView(.everyMinute) { context in
-                Text("Given · \(time.date(at: context.date).formatted(date: .abbreviated, time: .shortened))")
-                    .font(.subheadline.weight(.semibold)).monospacedDigit()
+            if time.valid {
+                TimelineView(.everyMinute) { context in
+                    Text("Given · \(time.date(at: context.date).formatted(date: .abbreviated, time: .shortened))")
+                        .font(.subheadline.weight(.semibold)).monospacedDigit()
+                }
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6),
-                                    count: textSize.isAccessibilitySize ? 2 : 3), spacing: 2) {
-                ForEach([0, 5, 15, 30, 60], id: \.self) { minutes in
-                    let title = minutes == 0 ? "Now" : minutes == 60 ? "1h ago" : "\(minutes)m ago"
-                    DoseChip(label: title, chosen: time.minutesAgo == minutes) {
+                                    count: textSize.isAccessibilitySize ? 2 : 4), spacing: 2) {
+                ForEach([0, 5, 15, 30], id: \.self) { minutes in
+                    DoseChip(label: minutes == 0 ? "Now" : "\(minutes)m",
+                             chosen: !time.custom && time.minutesAgo == minutes) {
+                        time.custom = false
                         time.minutesAgo = minutes
                     }
-                }
-                DoseChip(label: "Earlier…", chosen: time.minutesAgo == nil) {
-                    time.minutesAgo = nil
+                    .accessibilityLabel(minutes == 0 ? "Now" : "\(minutes) minutes ago")
                 }
             }
-            if time.minutesAgo == nil {
+            HStack {
+                TextField("13m, 2h, 1h 20m", text: Binding(
+                    get: { time.custom ? time.input : "" },
+                    set: { time.input = $0; time.custom = true }
+                ))
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                .textInputAutocapitalization(.never).accessibilityLabel("Time ago in hours or minutes")
+                Text("ago").foregroundStyle(DoseTheme.muted)
+                Button("Exact time") {
+                    time.exact = time.valid ? time.date(at: Date()) : Date()
+                    time.custom = false
+                    time.minutesAgo = nil
+                }.buttonStyle(.borderless)
+            }
+            if !time.valid {
+                Text("Enter minutes or hours within the last 30 days.").font(.footnote).foregroundStyle(Theme.alert)
+            }
+            if !time.custom && time.minutesAgo == nil {
                 let now = Date()
                 DatePicker("Exact time", selection: $time.exact,
                            in: now.addingTimeInterval(-30 * 86_400)...now,
                            displayedComponents: [.date, .hourAndMinute])
-                    .labelsHidden().accessibilityLabel("Exact time given")
+                    .datePickerStyle(.wheel).labelsHidden().accessibilityLabel("Exact time given")
             }
         }
     }

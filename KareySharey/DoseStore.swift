@@ -17,12 +17,33 @@ final class DoseStore: ObservableObject {
     private var credential: String?
     private var file: JournalFile?
     private var rerun = false
+    struct Receipt: Identifiable {
+        let id = UUID()
+        let entries: Set<String>
+        let time: Date
+    }
+    @Published private(set) var receipt: Receipt?
+
+    func undo(_ saved: Receipt) -> String? {
+        guard receipt?.id == saved.id, let token = credential, active(token),
+              var next = journal else { return "Undo is no longer available." }
+        let rows = next.entries.filter { saved.entries.contains($0.id) }
+        guard rows.count == saved.entries.count, rows.allSatisfy({ !$0.received }) else {
+            return "The log changed. Check History."
+        }
+        next.entries.removeAll { saved.entries.contains($0.id) }
+        do { try save(next) } catch { return "Couldn’t undo. The entries are still saved." }
+        receipt = nil
+        Task { await refresh() }
+        return nil
+    }
 
     func start(_ session: Session) async {
         guard let token = session.token, !session.locked else { return }
         if credential != token {
             self.session = session
             credential = token
+            receipt = nil
             journal = nil
             selection = nil
             stale = true
@@ -42,15 +63,29 @@ final class DoseStore: ObservableObject {
     }
 
     func record(_ med: Medication, at time: Date, details: DoseDetails) -> String? {
-        recordGroup([med], at: time, details: [med.id: details])
+        recordGroup([med], at: time, details: [med.id: details], allowUndo: false)
     }
 
-    func recordGroup(_ meds: [Medication], at time: Date, details: [String: DoseDetails]) -> String? {
+    func recordGroup(_ meds: [Medication], at time: Date, details: [String: DoseDetails], allowUndo: Bool = true) -> String? {
+        guard receipt == nil else { return "Finish the previous log first." }
         guard !details.isEmpty else { return "Review the doses again before saving." }
         guard let token = credential, active(token), var next = journal else { return "Unlock and refresh first." }
         if let error = next.addGroup(meds, at: time, now: Date(), details: details) { return error }
         do { try save(next) }
         catch { return "Couldn’t save on this phone. No entry was sent." }
+        if allowUndo {
+            let saved = Receipt(entries: Set(next.entries.suffix(meds.count).map(\.id)), time: time)
+            receipt = saved
+            Task {
+                try? await Task.sleep(nanoseconds: 7_000_000_000)
+                guard receipt?.id == saved.id else { return }
+                receipt = nil
+                guard active(token) else { return }
+                for med in meds { DoseReminders.shared.cancel(id: med.id) }
+                await refresh()
+            }
+            return nil
+        }
         for med in meds { DoseReminders.shared.cancel(id: med.id) }
         Task { await refresh() }
         return nil
@@ -103,7 +138,7 @@ final class DoseStore: ObservableObject {
 
     func discard(_ id: String) -> String? {
         guard let token = credential, active(token), !syncing,
-              var next = journal, next.failed.contains(id) else { return "Refresh and review this entry again." }
+              receipt == nil, var next = journal, next.failed.contains(id) else { return "Refresh and review this entry again." }
         next.entries.removeAll { $0.med.id == id && $0.held }
         do { try save(next) }
         catch { return "Couldn’t clear this entry from the phone." }
@@ -139,7 +174,8 @@ final class DoseStore: ObservableObject {
                 file = disk
             }
             try await read(token)
-            let keys = journal?.entries.filter { !$0.held && !$0.received }.map(\.id) ?? []
+            let waiting = receipt?.entries ?? []
+            let keys = journal?.entries.filter { !$0.held && !$0.received && !waiting.contains($0.id) }.map(\.id) ?? []
             for key in keys {
                 guard active(token), !Task.isCancelled else { return }
                 guard let entry = journal?.entries.first(where: { $0.id == key && !$0.held && !$0.received }) else { continue }
