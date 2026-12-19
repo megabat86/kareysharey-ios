@@ -13,7 +13,7 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            HomeView { tab = 1 }
+            HomeView(showUpcoming: { tab = 1 }, showRecords: { tab = 2 })
                 .tabItem { Label("Home", systemImage: "house") }.tag(0)
             UpcomingView()
                 .tabItem { Label("Upcoming", systemImage: "clock") }.tag(1)

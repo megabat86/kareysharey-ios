@@ -17,7 +17,8 @@ struct NativeFactoryView: View {
 }
 
 @MainActor
-private struct FactoryGallery: View {
+struct FactoryGallery: View {
+    var onPick: ((FactoryPhoto) -> Void)? = nil
     let token: String
     @EnvironmentObject private var session: Session
     @State private var archive = FactoryArchive()
@@ -92,7 +93,9 @@ private struct FactoryGallery: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 106), spacing: 3)], spacing: 3) {
                 ForEach(results) { photo in
                     Button {
-                        if let index = results.firstIndex(where: { $0.id == photo.id }) {
+                        if let onPick {
+                            onPick(photo)
+                        } else if let index = results.firstIndex(where: { $0.id == photo.id }) {
                             viewing = FactorySelection(photos: results, index: index)
                         }
                     } label: {
@@ -178,10 +181,11 @@ private struct FactorySelection: Identifiable {
     let index: Int
 }
 
-private struct FactoryImage: View {
+struct FactoryImage: View {
     let archive: FactoryArchive
     let photo: FactoryPhoto
     let tile: Bool
+    var fillFrame = false
     @State private var image: UIImage?
     @State private var failed = false
     @State private var attempt = 0
@@ -190,7 +194,7 @@ private struct FactoryImage: View {
         ZStack {
             if tile { Theme.line }
             if let image {
-                Image(uiImage: image).resizable().aspectRatio(contentMode: tile ? .fill : .fit)
+                Image(uiImage: image).resizable().aspectRatio(contentMode: (tile || fillFrame) ? .fill : .fit)
             } else if failed {
                 if tile {
                     Image(systemName: "photo.badge.exclamationmark").foregroundStyle(Theme.sub)

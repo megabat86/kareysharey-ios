@@ -8,9 +8,7 @@ struct NativeRecordsView: View {
     @State private var records: [PetRecord]?
     @State private var labs = LabArchive(records: [])
     @State private var showingLabs = false
-    @State private var query = ""
-    @State private var category = ""
-    @State private var filesOnly = false
+    @State private var filters = RecordFilters()
     @State private var problem: String?
     @State private var requestID = UUID()
     @State private var fetched = Date.distantPast
@@ -49,11 +47,8 @@ struct NativeRecordsView: View {
     }
 
     private func index(_ all: [PetRecord]) -> some View {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = all.filter {
-            (category.isEmpty || $0.type == category) && (!filesOnly || !$0.files.isEmpty)
-                && (search.isEmpty || $0.searchable.localizedStandardContains(search))
-        }
+        let (matches, homeCount) = filters.results(in: all)
+        let onlyHidden = !filters.showHomeDoses && homeCount > 0 && matches.isEmpty
         return List {
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.alert)
@@ -62,8 +57,8 @@ struct NativeRecordsView: View {
                 Text("\(matches.count) of \(all.count)").font(.subheadline.weight(.medium))
                 Spacer()
                 Menu {
-                    Toggle("With documents only", isOn: $filesOnly)
-                    Picker("Record type", selection: $category) {
+                    Toggle("With documents only", isOn: $filters.filesOnly)
+                    Picker("Record type", selection: $filters.category) {
                         Text("All types").tag("")
                         ForEach(Set(all.map(\.type)).sorted(), id: \.self) { type in
                             Text(type).tag(type)
@@ -76,15 +71,38 @@ struct NativeRecordsView: View {
             }
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
+            if !all.isEmpty {
+                Button { filters.showHomeDoses.toggle() } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: filters.showHomeDoses ? "checkmark.square.fill" : "square")
+                            .font(.title3).foregroundStyle(Theme.blue)
+                        Text("Show at-home doses").foregroundStyle(Theme.ink)
+                        Spacer(minLength: 2)
+                        Text(homeCount.formatted()).monospacedDigit().foregroundStyle(Theme.sub)
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                .accessibilityRepresentation {
+                    Toggle("Show at-home doses", isOn: $filters.showHomeDoses)
+                        .accessibilityHint("Changes only the list. All doses stay recorded.")
+                }
+                .accessibilityIdentifier("records.showHomeDoses")
+            }
             if all.isEmpty {
                 ContentUnavailableView("No records yet", systemImage: "folder")
+            } else if onlyHidden {
+                ContentUnavailableView("Only at-home doses match", systemImage: "pills",
+                    description: Text("Turn on Show at-home doses to see these records."))
             } else if matches.isEmpty {
                 ContentUnavailableView {
                     Label("No matches", systemImage: "magnifyingglass")
                 } description: {
                     Text("Try another word or a different record type.")
                 } actions: {
-                    Button("Clear filters and search") { query = ""; category = ""; filesOnly = false }
+                    Button("Clear filters and search") { filters = RecordFilters() }
                 }
             }
             ForEach(matches) { record in
@@ -113,13 +131,13 @@ struct NativeRecordsView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .searchable(text: $query, prompt: "Search records, clinics and notes")
+        .searchable(text: $filters.query, prompt: "Search records, clinics and notes")
         .refreshable { await refresh() }
     }
 
     private var filterTitle: String {
-        let base = category.isEmpty ? "All types" : category
-        return filesOnly ? base + " · Files" : base
+        let base = filters.category.isEmpty ? "All types" : filters.category
+        return filters.filesOnly ? base + " · Files" : base
     }
 
     private func refresh() async {

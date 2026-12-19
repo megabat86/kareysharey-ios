@@ -51,6 +51,7 @@ struct PetRecord: Identifiable, Sendable {
     let details: [Detail]
     let number: String?
     let searchable: String
+    let isHomeDose: Bool
 
     /// Historic entries use both string and numeric IDs, measurements and lab values.
     init(_ row: [String: Any], ownerID: String) throws {
@@ -73,6 +74,14 @@ struct PetRecord: Identifiable, Sendable {
         date = field(row["date"]) ?? "Undated"
         clinic = field(row["clinic"]) ?? ""
         vet = field(row["vet"]) ?? ""
+        // Match the owner log's generated records. @Home alone also includes
+        // manual vaccines and weigh-ins. A clinic note may mention self-administration.
+        let heading = title.lowercased()
+        let doseTitle = heading.hasPrefix("self-administered — ") ||
+            heading.hasPrefix("self-administered preventative — ") ||
+            heading == "self-administered preventative (home)"
+        isHomeDose = clinic.lowercased() == "@home" && vet.isEmpty &&
+            (type == "Rx" || type == "Preventative Care") && doseTitle
         notes = field(row["notes"]) ?? ""
         amount = money(row["amount"])
         labs = LabResult.read(row["labs"], ownerID: ownerID, recordID: identifier,
@@ -144,6 +153,30 @@ struct PetRecord: Identifiable, Sendable {
         details = sections
         let words = [title, date, type, clinic, vet, notes, number ?? "", amount ?? ""]
         searchable = (words + docs.map(\.subtitle) + sections.flatMap(\.lines)).joined(separator: " ")
+    }
+}
+
+/// Presentation only. Keep the full collection for Labs, refresh and record details.
+struct RecordFilters {
+    var query = ""
+    var category = ""
+    var filesOnly = false
+    var showHomeDoses = false
+
+    func results(in records: [PetRecord]) -> (visible: [PetRecord], homeCount: Int) {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var homeCount = 0
+        let visible = records.filter { record in
+            guard (category.isEmpty || record.type == category),
+                  (!filesOnly || !record.files.isEmpty),
+                  (term.isEmpty || record.searchable.localizedStandardContains(term)) else { return false }
+            if record.isHomeDose {
+                homeCount += 1
+                return showHomeDoses
+            }
+            return true
+        }
+        return (visible, homeCount)
     }
 }
 
