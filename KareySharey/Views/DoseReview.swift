@@ -31,7 +31,7 @@ struct DoseReview: View {
         }
     }
 
-    private let teal = Color(red: 0, green: 0.42, blue: 0.40)
+    private let teal = DoseTheme.teal
     private let lookback: TimeInterval = 30 * 86_400
 
     init(med: Medication) {
@@ -259,7 +259,7 @@ struct DoseReview: View {
                       systemImage: reason.isEmpty ? "checkmark.circle" : "list.clipboard")
                     .font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(Theme.onYellow)
                     .background(Theme.yellow, in: RoundedRectangle(cornerRadius: 14))
             }
             .buttonStyle(.plain)
@@ -345,7 +345,7 @@ struct DoseReview: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.yellow.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
+            .background(Theme.highlight, in: RoundedRectangle(cornerRadius: 12))
     }
 
     // These checks flag potential duplicate records, never calculate dosing advice.

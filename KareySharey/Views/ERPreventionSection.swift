@@ -50,7 +50,7 @@ struct ERPreventionSection: View {
                 .font(.caption2.bold()).textCase(.uppercase).tracking(0.45)
                 .foregroundStyle(Theme.sub)
                 .padding(.horizontal, 9).padding(.vertical, 9)
-                .background(Color(red: 0.984, green: 0.98, blue: 0.973))
+                .background(Theme.adaptive(0xFBFAF8, 0x243C53))
             }
             ForEach(items.indices, id: \.self) { index in
                 Divider()
@@ -96,16 +96,11 @@ struct ERPreventionSection: View {
 private struct ERStatusPill: View {
     let status: ERStatus
     private var colors: (Color, Color) {
-        func rgb(_ hex: Int) -> Color {
-            Color(red: Double((hex >> 16) & 255) / 255,
-                  green: Double((hex >> 8) & 255) / 255,
-                  blue: Double(hex & 255) / 255)
-        }
         switch status.tone {
-        case .current: return (rgb(0x15803d), rgb(0xdcfce7))
-        case .warning: return (rgb(0xb45309), rgb(0xfef3c7))
-        case .overdue: return (rgb(0xb91c1c), rgb(0xfee2e2))
-        case .missing: return (rgb(0x6b7280), rgb(0xf7f6f3))
+        case .current: return (Theme.adaptive(0x116E35, 0x9BE8C7), Theme.adaptive(0xDCFCE7, 0x124338))
+        case .warning: return (Theme.adaptive(0x934107, 0xFFDB8F), Theme.adaptive(0xFEF3C7, 0x514023))
+        case .overdue: return (Theme.alert, Theme.alertGround)
+        case .missing: return (Theme.sub, Theme.ground)
         }
     }
 

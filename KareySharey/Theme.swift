@@ -1,19 +1,45 @@
 import SwiftUI
+import UIKit
 
-/// The app's palette: a faint cloud blue ground, warm yellow buttons.
-enum Theme {
-    static let ground = Color(red: 0.945, green: 0.965, blue: 0.984)
-    static let card = Color.white
-    static let ink = Color(red: 0.078, green: 0.188, blue: 0.310)
-    static let sub = Color(red: 0.247, green: 0.337, blue: 0.447)
-    static let blue = Color(red: 0.145, green: 0.388, blue: 0.788)
-    static let yellow = Color(red: 0.965, green: 0.769, blue: 0.271)
-    static let line = Color(red: 0.835, green: 0.886, blue: 0.945)
-    static let alert = Color(red: 0.753, green: 0.224, blue: 0.169)
-    static let alertGround = Color(red: 0.992, green: 0.910, blue: 0.902)
+enum AppAppearance: String, CaseIterable {
+    case system, light, dark
+    static let key = "appearance.preference"
+
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
 }
 
-/// A white rounded card, the basic surface on every screen.
+/// Resolve colors against the presenting view, including sheets and live changes.
+enum Theme {
+    static let ground = adaptive(0xF1F6FB, 0x101C29)
+    static let card = adaptive(0xFFFFFF, 0x1D3044)
+    static let ink = adaptive(0x14304F, 0xF4F8FC)
+    static let sub = adaptive(0x3F5672, 0xBACDDF)
+    static let blue = adaptive(0x2563C9, 0x9ACBFF)
+    static let yellow = Color(red: 0.965, green: 0.769, blue: 0.271)
+    static let onYellow = Color(red: 0.078, green: 0.188, blue: 0.310)
+    static let highlight = adaptive(0xFFF0C2, 0x514226)
+    static let line = adaptive(0xD5E2F1, 0x3B5167)
+    static let alert = adaptive(0xB02D25, 0xFFACA4)
+    static let alertGround = adaptive(0xFDE8E6, 0x49282D)
+    static let destructiveFill = adaptive(0xAC3027, 0xAD352F)
+
+    static func adaptive(_ day: Int, _ night: Int) -> Color {
+        Color(uiColor: UIColor { appearance in
+            let rgb = appearance.userInterfaceStyle == .dark ? night : day
+            return UIColor(red: CGFloat((rgb >> 16) & 255) / 255,
+                           green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        })
+    }
+}
+
+/// Rounded surface shared by the account and record screens.
 struct Card<Content: View>: View {
     let content: Content
 

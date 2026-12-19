@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct KareyShareyApp: App {
     init() { DoseReminders.shared.install() }
+    @AppStorage(AppAppearance.key) private var appearance = AppAppearance.system
     @StateObject private var session = Session()
 
     var body: some Scene {
@@ -19,7 +20,7 @@ struct KareyShareyApp: App {
             }
             .environmentObject(session)
             .tint(Theme.blue)
-            .preferredColorScheme(.light)
+            .preferredColorScheme(appearance.scheme)
         }
     }
 }

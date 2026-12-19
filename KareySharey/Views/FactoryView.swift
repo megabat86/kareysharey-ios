@@ -83,7 +83,7 @@ private struct FactoryGallery: View {
             results = matches
         }
         .fullScreenCover(item: $viewing) { choice in
-            FactoryViewer(archive: archive, photos: choice.photos, start: choice.index)
+            FactoryViewer(archive: archive, photos: choice.photos, start: choice.index, pet: session.petName ?? "")
         }
     }
 
@@ -237,13 +237,15 @@ private struct FactoryImage: View {
 private struct FactoryViewer: View {
     let archive: FactoryArchive
     let photos: [FactoryPhoto]
+    let pet: String
     @State private var index: Int
     @State private var zoom: CGFloat = 1
     @State private var offset = CGSize.zero
     @State private var anchor = CGSize.zero
     @Environment(\.dismiss) private var dismiss
 
-    init(archive: FactoryArchive, photos: [FactoryPhoto], start: Int) {
+    init(archive: FactoryArchive, photos: [FactoryPhoto], start: Int, pet: String) {
+        self.pet = pet
         self.archive = archive
         self.photos = photos
         _index = State(initialValue: start)
@@ -274,10 +276,7 @@ private struct FactoryViewer: View {
             }
             .clipped()
             if !photo.note.isEmpty {
-                ScrollView {
-                    Text(photo.note).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 88).padding(.horizontal)
+                FactoryCaptionLine(photo: photo, pet: pet).id(photo.id)
             }
             HStack {
                 Button { move(-1) } label: {
@@ -322,5 +321,56 @@ private struct FactoryViewer: View {
                       abs(value.translation.width) > abs(value.translation.height) else { return }
                 move(value.translation.width < 0 ? 1 : -1)
             }
+    }
+}
+
+/// Separate identity per photo prevents late captions from following a swipe.
+private struct FactoryCaptionLine: View {
+    let photo: FactoryPhoto
+    let pet: String
+    @State private var line: String?
+    @State private var showNotes = false
+
+    var body: some View {
+        Button { showNotes = true } label: {
+            HStack(spacing: 12) {
+                Text(line ?? photo.note)
+                    .font(.callout).multilineTextAlignment(.leading)
+                    .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "info.circle").font(.title3).accessibilityHidden(true)
+            }
+            .padding(.horizontal).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Show the full original photo notes")
+        .task(id: photo.id) {
+            // Do not start the on-device model while paging through photographs.
+            line = FactoryCaption.sentence(photo.note, pet: pet)
+            do { try await Task.sleep(nanoseconds: 400_000_000) } catch { return }
+            let result = await FactoryCaption.describe(photo.note, pet: pet)
+            if !Task.isCancelled { line = result }
+        }
+        .sheet(isPresented: $showNotes) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let line { Text(line).font(.headline) }
+                        Text("Original notes").font(.subheadline.bold()).foregroundStyle(.secondary)
+                        Text(photo.note)
+                        Text(photo.caption).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding()
+                }
+                .navigationTitle("Photo details")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showNotes = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
     }
 }

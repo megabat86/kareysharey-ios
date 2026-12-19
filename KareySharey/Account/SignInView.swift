@@ -4,6 +4,7 @@ import SwiftUI
 /// Sign-in, the same as the website: Sign in with Apple at the top, then email. The owner's pets slide
 /// down as pills, then the password or a text code to the phone on file.
 struct SignInView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var session: Session
 
     @State private var email = ""
@@ -47,7 +48,7 @@ struct SignInView: View {
                     } onCompletion: { result in
                         handleApple(result)
                     }
-                    .signInWithAppleButtonStyle(.black)
+                    .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
                     .frame(height: 50)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .disabled(appleNonce == nil || busy != nil)
@@ -113,7 +114,7 @@ struct SignInView: View {
                         .foregroundStyle(Theme.ink)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.yellow.opacity(0.35))
+                        .background(Theme.highlight)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
@@ -397,7 +398,7 @@ struct PetPills: View {
                         .padding(.vertical, 9)
                         .padding(.horizontal, 14)
                         .frame(maxWidth: .infinity)
-                        .background(on ? Theme.yellow.opacity(0.45) : Theme.card)
+                        .background(on ? Theme.highlight : Theme.card)
                         .clipShape(Capsule())
                         .overlay(Capsule().stroke(on ? Theme.ink : Theme.line, lineWidth: on ? 1.5 : 1))
                 }
@@ -417,7 +418,7 @@ struct PrimaryButton: View {
         Button(action: action) {
             Text(title)
                 .font(.subheadline.weight(.heavy))
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(Theme.onYellow)
                 .padding(.horizontal, 16)
                 .frame(maxWidth: compact ? nil : .infinity, minHeight: 46)
                 .background(Theme.yellow)

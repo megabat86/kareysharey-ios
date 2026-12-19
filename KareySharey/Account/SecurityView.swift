@@ -49,7 +49,7 @@ struct SecurityView: View {
                         .foregroundStyle(Theme.ink)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.yellow.opacity(0.35))
+                        .background(Theme.highlight)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
@@ -301,7 +301,7 @@ struct SecurityView: View {
                         .font(.subheadline.weight(.heavy))
                         .foregroundStyle(Color.white)
                         .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(Theme.alert)
+                        .background(Theme.destructiveFill)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .disabled(busy || !matches)
@@ -413,6 +413,7 @@ struct QuietButton: View {
 /// Apple's button with a single-use nonce from the Worker always waiting (they last 10 minutes).
 @MainActor
 struct AppleAuthButton: View {
+    @Environment(\.colorScheme) private var colorScheme
     let label: SignInWithAppleButton.Label
     var disabled = false
     let onToken: (_ idToken: String, _ code: String?, _ firstName: String?, _ lastName: String?) -> Void
@@ -435,7 +436,7 @@ struct AppleAuthButton: View {
             let code = credential.authorizationCode.flatMap { String(data: $0, encoding: .utf8) }
             onToken(idToken, code, credential.fullName?.givenName, credential.fullName?.familyName)
         }
-        .signInWithAppleButtonStyle(.black)
+        .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
         .frame(height: 50)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .disabled(nonce == nil || disabled)

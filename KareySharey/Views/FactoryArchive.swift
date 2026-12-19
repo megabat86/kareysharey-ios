@@ -14,6 +14,7 @@ struct FactoryPhoto: Identifiable, Sendable {
     let preview: URL
     let detail: URL?
     let searchText: String
+    let extraTerms: String
 
     var caption: String {
         [String(date.prefix(10)), place, scene].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -33,6 +34,8 @@ struct FactoryPhoto: Identifiable, Sendable {
         scene = text(21)
         note = text(27)
         searchText = [date, filename, text(16), place, scene, text(26), note].joined(separator: " ").lowercased()
+
+        extraTerms = FactoryTerms.extras(note: note, scene: scene, date: date, favorite: favorite)
 
         // Prefer the archive's JPEG copy of a HEIC. Don't download raw files or videos on swipe.
         let original = text(24)
@@ -145,7 +148,7 @@ struct FactoryFilter: Equatable, Sendable {
     func apply(to source: [FactoryPhoto]) async -> [FactoryPhoto] {
         let terms = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
         var filtered = source.filter { photo in
-            (!favorites || photo.favorite) && terms.allSatisfy { photo.searchText.contains($0) }
+            (!favorites || photo.favorite) && terms.allSatisfy { photo.searchText.contains($0) || photo.extraTerms.contains($0) }
         }
         if sort != .archive {
             filtered.sort { a, b in

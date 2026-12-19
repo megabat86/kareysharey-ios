@@ -32,6 +32,7 @@ struct LockView: View {
 
 /// The account sheet behind the person icon: which pet is open, switching pets, signing out.
 struct AccountSheet: View {
+    @AppStorage(AppAppearance.key) private var appearance = AppAppearance.system
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
     @State private var busy = false
@@ -70,6 +71,20 @@ struct AccountSheet: View {
                         Text(error)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.alert)
+                    }
+                    Card {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("Appearance", systemImage: "circle.lefthalf.filled")
+                                .font(.subheadline.bold()).foregroundStyle(Theme.ink)
+                                .accessibilityHidden(true)
+                            Picker("Appearance", selection: $appearance) {
+                                ForEach(AppAppearance.allCases, id: \.self) { choice in
+                                    Text(choice.rawValue.capitalized).tag(choice)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .accessibilityIdentifier("account.appearance")
+                        }
                     }
                     NavigationLink {
                         SecurityView(closeSheet: { dismiss() })
@@ -124,6 +139,7 @@ struct AccountSheet: View {
             }
             .task { await session.refreshPets() }
         }
+        .preferredColorScheme(appearance.scheme)
     }
 
     private func switchTo(_ pet: PetRef) {

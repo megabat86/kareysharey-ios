@@ -13,7 +13,7 @@ struct InAppCalculatorsView: View {
                         HStack(spacing: 14) {
                             Image(systemName: tool.icon)
                                 .font(.title2)
-                                .foregroundStyle(Theme.ink)
+                                .foregroundStyle(Theme.onYellow)
                                 .frame(width: 44, height: 44)
                                 .background(Theme.yellow, in: RoundedRectangle(cornerRadius: 13))
                             VStack(alignment: .leading, spacing: 5) {
@@ -85,9 +85,48 @@ enum PetCalculator: String, CaseIterable, Identifiable {
         [data-a="hop"], [data-a="signin"], [data-a="log"], [data-a="email"],
         [data-a="verify-email"], [data-a="emailme"], [data-a="pdf"] {display:none !important}
         a[target="_blank"] {text-decoration:none !important;color:inherit !important;pointer-events:none}
+        /* Keep the test banner in flow so its actual height pushes the heading down.
+           The calculator's emergency banner and its actions keep their original behavior. */
+        @media screen {
+          body.testmode #topbar.test.show {position:sticky; top:0; transform:none; transition:none}
+          body.testmode .verdict {top:var(--bar,0px)}
+          body.testmode #topbar .msg {flex:1 1 185px}
+          body.testmode #topbar button {min-height:44px;white-space:normal}
+        }
+        /* The chocolate calculator has its own palette. Scope these colors to the feeding planner. */
+        @media (prefers-color-scheme:dark) {
+          html.ks-feeding {
+            color-scheme:dark; --ink:#f4f8fc; --muted:#bacddf; --line:#42586c;
+            --paper:#192c3d; --cream:#24394c; --peach:#543621; --orange:#ffac79;
+            --orange-dark:#ffc99a; --sage:#173f38; --green:#a6e9cd; --blue:#183e56; --blue-ink:#c1e6ff;
+            background:#101c29;
+          }
+          .ks-feeding body,.ks-feeding .hero {background:#101c29}
+          .ks-feeding :is(.card,.model-card,.food-card,.send-card,.send-panel) {background:#1d3044}
+          .ks-feeding :is(.lede,.audit-content,.food-metric input[readonly],.minus,.equals) {color:var(--muted)}
+          .ks-feeding :is(.table-head,.goal-switch,.share-pills,.budget-strip,.food-metric,
+             .total-tile,.source-grid a,.food-name input,.food-name select,.extra-row input:focus,
+             .extra-row select:focus,.range-track) {background:var(--cream)}
+          .ks-feeding :is(.goal-switch button.on,.share-pills button.on,.button.primary,
+             .brand-mark,.step-nav a:hover) {background:#ffb07b;color:#19232f}
+          .ks-feeding :is(.audit-card,.audit-card summary span,.remove) {color:#ffcb93;background:#493621}
+          .ks-feeding .hero-visual {mix-blend-mode:normal}
+          .ks-feeding .target-card {--ink:#fff;--muted:#e7dbd2}
+        }
         input, select, textarea {font-size:max(16px,1em)}
       `;
+      if (document.querySelector('#targetKcal')) document.documentElement.classList.add('ks-feeding');
       document.head.appendChild(css);
+      const banner = document.querySelector('#topbar');
+      if (banner && typeof ResizeObserver !== 'undefined') {
+        const syncHeight = () => {
+          if (banner.matches('.test.show')) {
+            document.documentElement.style.setProperty('--bar', banner.offsetHeight + 'px');
+          }
+        };
+        new ResizeObserver(syncHeight).observe(banner);
+        syncHeight();
+      }
       document.querySelectorAll('#send input, #send button, #sidlg input').forEach(field => field.disabled = true);
       document.querySelectorAll('.method p').forEach(line => {
         if (line.textContent.trim().startsWith('Logging and email.')) line.hidden = true;

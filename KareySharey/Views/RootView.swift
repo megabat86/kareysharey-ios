@@ -112,8 +112,10 @@ struct Screen<Content: View>: View {
                         Button {
                             showER = true
                         } label: {
-                            Image(systemName: "cross.case.fill")
+                            Image(systemName: "cross.case")
                                 .foregroundStyle(Theme.alert)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .accessibilityLabel("ER card")
                         Button {

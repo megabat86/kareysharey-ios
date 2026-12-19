@@ -45,7 +45,7 @@ struct CodeBoxes: View {
             .font(.title2.weight(.bold).monospacedDigit())
             .foregroundStyle(Theme.ink)
             .frame(maxWidth: .infinity, minHeight: 58)
-            .background(on ? Theme.yellow.opacity(0.35) : Theme.card)
+            .background(on ? Theme.highlight : Theme.card)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
