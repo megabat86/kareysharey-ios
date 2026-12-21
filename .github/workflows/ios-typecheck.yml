@@ -1,0 +1,28 @@
+name: iOS compiler check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'KareySharey/**/*.swift'
+      - '.github/workflows/ios-typecheck.yml'
+      - 'project.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  typecheck:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # Compile against Apple's SDK without accessing any signing or publishing credentials.
+      - name: Type-check every app source, including SwiftUI
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos swiftc -typecheck -parse-as-library -swift-version 5 \
+            -target arm64-apple-ios17.0 -module-name KareySharey \
+            KareySharey/*.swift KareySharey/*/*.swift
