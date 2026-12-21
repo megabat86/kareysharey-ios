@@ -47,7 +47,7 @@ struct EnergyGuideView: View {
         self.onApply = onApply
     }
 
-    private static func display(_ value: Double) -> String {
+    private nonisolated static func display(_ value: Double) -> String {
         value.formatted(.number.grouping(.never).precision(.fractionLength(0...4)))
     }
 
