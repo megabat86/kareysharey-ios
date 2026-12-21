@@ -24,7 +24,7 @@ struct InAppCalculatorsView: View {
                     }
                 }
                 .listRowBackground(Theme.card)
-                Text("These tools run here. Inputs are temporary and won’t change your pet’s records.")
+                Text("Calculator inputs are temporary. You can review a feeding plan and save meal reminders on this iPhone.")
                     .font(.footnote).foregroundStyle(Theme.sub).listRowBackground(Color.clear)
             }
             .scrollContentBackground(.hidden)
@@ -143,6 +143,21 @@ enum PetCalculator: String, CaseIterable, Identifiable {
 struct CalculatorPage: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model: CalculatorHost
+    @State private var plannerSheet: PlannerSheet?
+    @State private var transferring = false
+    @State private var plannerMessage: String?
+
+    private enum PlannerSheet: Identifiable {
+        case guide(PlannerProfile?)
+        case meals(FeedingMenu)
+
+        var id: String {
+            switch self {
+            case .guide: return "guide"
+            case .meals: return "meals"
+            }
+        }
+    }
 
     init(tool: PetCalculator) {
         _model = StateObject(wrappedValue: CalculatorHost(tool: tool))
@@ -151,10 +166,21 @@ struct CalculatorPage: View {
     var body: some View {
         VStack(spacing: 0) {
             if model.tool == .feeding {
-                Text("The planner starts with example values. Check the weight, foods and target before using the results.")
+                Text("Check the example foods, portions and label values. Web estimates are for adults. Use the guide for growth, pregnancy or nursing.")
                     .font(.footnote).foregroundStyle(Theme.sub)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .padding(.horizontal, 14).padding(.top, 8)
+                ViewThatFits(in: .horizontal) {
+                    HStack { plannerButtons }
+                    VStack { plannerButtons }
+                }
+                .buttonStyle(.bordered)
+                .disabled(transferring || !model.ready)
+                .padding(6)
+                if let plannerMessage {
+                    Text(plannerMessage).font(.footnote).foregroundStyle(Theme.ink)
+                        .padding(.horizontal, 14).padding(.bottom, 6)
+                }
             }
             ZStack {
                 CalculatorSurface(webView: model.webView)
@@ -181,18 +207,73 @@ struct CalculatorPage: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button { model.load() } label: { Image(systemName: "arrow.clockwise") }
+                Button {
+                    plannerMessage = nil
+                    model.load()
+                } label: { Image(systemName: "arrow.clockwise") }
                     .accessibilityLabel("Reload calculator")
-                    .disabled(!model.ready && model.error == nil)
+                    .disabled(transferring || (!model.ready && model.error == nil))
                 Button("Done") { dismiss() }
             }
         }
         .onAppear { model.start() }
+        .sheet(item: $plannerSheet) { item in
+            NavigationStack {
+                switch item {
+                case .guide(let profile):
+                    EnergyGuideView(profile: profile) { target in
+                        transfer {
+                            let applied = await model.planner(PlannerImport.setTarget, arguments: ["target": target])
+                            plannerMessage = (applied as? Bool) == true
+                                ? "Target updated. Check custom portions before using this plan."
+                                : "Couldn’t apply this target. Check the planner and try again."
+                        }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { plannerSheet = nil }
+                        }
+                    }
+                case .meals(let menu):
+                    FeedingEditor(imported: menu)
+                }
+            }
+        }
         .alert("Phone number", isPresented: $model.showNumber) {
             Button("Copy number") { UIPasteboard.general.string = model.phoneNumber }
             Button("Close", role: .cancel) {}
         } message: {
             Text(model.phoneNumber)
+        }
+    }
+
+    @ViewBuilder private var plannerButtons: some View {
+        Button("Calorie guide") {
+            transfer {
+                let json = await model.planner(PlannerImport.readProfile) as? String
+                let profile = json.flatMap { try? JSONDecoder().decode(PlannerProfile.self, from: Data($0.utf8)) }
+                plannerSheet = .guide(profile)
+            }
+        }
+        Button("Review meals") {
+            transfer {
+                guard let json = await model.planner(PlannerImport.readMenu) as? String,
+                      let menu = PlannerImport.menu(from: json) else {
+                    plannerMessage = "Check the daily target, food names, grams and calories. You can also enter meals in Upcoming."
+                    return
+                }
+                plannerSheet = .meals(menu)
+            }
+        }
+    }
+
+    private func transfer(_ work: @escaping @MainActor () async -> Void) {
+        guard !transferring else { return }
+        transferring = true
+        plannerMessage = nil
+        Task {
+            defer { transferring = false }
+            await work()
         }
     }
 }
@@ -228,6 +309,10 @@ private final class CalculatorHost: NSObject, ObservableObject, WKNavigationDele
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.userContentController.addUserScript(WKUserScript(source: PetCalculator.presentation,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        if tool == .feeding {
+            config.userContentController.addUserScript(WKUserScript(source: PlannerImport.watchEdits,
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        }
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
@@ -239,6 +324,16 @@ private final class CalculatorHost: NSObject, ObservableObject, WKNavigationDele
         guard !started else { return }
         started = true
         load()
+    }
+
+    /// Native taps initiate each transfer. No script handler or owner session is
+    /// exposed to the page. Only an explicitly applied kcal number goes back.
+    func planner(_ script: String, arguments: [String: Any] = [:]) async -> Any? {
+        guard tool == .feeding, ready, let navigation = current, tool.allows(webView.url) else { return nil }
+        let value = try? await webView.callAsyncJavaScript(script, arguments: arguments,
+                                                         in: nil, contentWorld: .defaultClient)
+        guard ready, current === navigation, tool.allows(webView.url) else { return nil }
+        return value
     }
 
     func load() {

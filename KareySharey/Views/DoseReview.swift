@@ -271,7 +271,7 @@ struct DoseReview: View {
     }
 
     @ViewBuilder private var snoozeAction: some View {
-        if reminders.canSnooze(med.id) {
+        if reminders.canSnooze(med.id, petID: petID) {
             if let until = reminders.snoozed[med.id], until > Date() {
                 Label("Reminder · \(stamp(until))", systemImage: "bell.badge")
                     .font(.subheadline).foregroundStyle(teal)
@@ -407,10 +407,11 @@ struct DoseReview: View {
     }
 
     private func snooze() {
-        guard !busy, unchanged, reminders.canSnooze(med.id) else { return }
+        guard !busy, unchanged, reminders.canSnooze(med.id, petID: petID) else { return }
         busy = true
+        let owner = petID
         Task { @MainActor in
-            if await reminders.snooze(med.id) {
+            if await reminders.snooze(med.id, petID: owner) {
                 dismiss()
             } else {
                 issue = reminders.errorMessage ?? "The reminder couldn’t be set. Check Upcoming again."

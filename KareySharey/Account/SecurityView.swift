@@ -319,10 +319,13 @@ struct SecurityView: View {
     private func deleteNow() {
         guard let ask = deleting, let data else { return }
         let nextName: (String) -> String? = { slug in data.pets.first(where: { $0.slug == slug })?.name }
+        let original = token
         run(nil, reauthFor: .delete, reload: false) {
-            let reply = try await API.delete(scope: ask.scope, token: token)
-            if let next = reply.next {
-                session.adopt(token: next.token, slug: next.slug, petName: nextName(next.slug))
+            guard session.token == original else { return }
+            let reply = try await API.delete(scope: ask.scope, token: original)
+            guard session.token == original else { return }
+            if ask.scope == "pet", let next = reply.next {
+                session.afterDeletion(token: next.token, slug: next.slug, petName: nextName(next.slug))
                 closeSheet()
             } else {
                 session.forget()
@@ -563,6 +566,7 @@ struct ReauthSheet: View {
 
     private func finish(_ token: String) async {
         await session.renew(token: token, slug: pet)
+        guard session.token == token, !session.locked else { return }
         dismiss()
         onDone()
     }

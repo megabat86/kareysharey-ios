@@ -1,45 +1,7 @@
 import Foundation
+#if canImport(Combine)
 import Combine
-import UserNotifications
-
-/// The notification never contains a pet, medication, amount, session or account identifier.
-/// Review opens the app; even from an unlocked screen it cannot record a dose.
-private enum DoseAction {
-    static let category = "com.kareysharey.dose.review"
-    static let snooze = "com.kareysharey.dose.later"
-    static let review = "com.kareysharey.dose.open"
-}
-
-private final class ReminderDelegate: NSObject, UNUserNotificationCenterDelegate {
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
-                                withCompletionHandler completionHandler: @escaping () -> Void) {
-        let request = response.notification.request
-        guard request.content.categoryIdentifier == DoseAction.category else {
-            completionHandler()
-            return
-        }
-        let identifier = request.identifier
-        let action = response.actionIdentifier
-        Task { @MainActor in
-            defer { completionHandler() }
-            await DoseReminders.shared.handle(action: action, requestID: identifier)
-        }
-    }
-
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
-                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        let request = notification.request
-        guard request.content.categoryIdentifier == DoseAction.category else {
-            completionHandler([])
-            return
-        }
-        let identifier = request.identifier
-        Task { @MainActor in
-            let active = DoseReminders.shared.isCurrent(identifier)
-            completionHandler(active ? [.banner, .sound] : [])
-        }
-    }
-}
+#endif
 
 @MainActor
 final class DoseReminders: ObservableObject {
@@ -48,264 +10,349 @@ final class DoseReminders: ObservableObject {
     @Published private(set) var enabled = false
     @Published private(set) var snoozed: [String: Date] = [:]
     @Published private(set) var errorMessage: String?
-    @Published private(set) var reviewID: String?
+    @Published private(set) var review: ReminderTarget?
+    @Published private(set) var mealPlan: MealPlan?
+    var menu: FeedingMenu? { mealPlan?.menu }
 
-    private let center = UNUserNotificationCenter.current()
-    private let delegate = ReminderDelegate()
-    private let storageKey = "medication-reminders-v1"
-    private var plan = ReminderPlan()
-    private var pendingReview: String?
+    private let center = ReminderNotifications()
+    private let storageKey = "medication-reminders-v2"
+    private let legacyKey = "medication-reminders-v1"
+    private var book = ReminderBook()
     private var ready = false
+    private var selection = UUID()
     private var revision = 0
     private var reconciling = false
     private var installed = false
+    private var retryStorage = false
+    private let capacityError = "Too many reminders for this iPhone. Check Upcoming and reduce scheduled alerts."
+    private let permissionError = "Allow notifications for KareySharey in Settings to get reminders."
 
-    private init() {
-        if let value = Keychain.get(storageKey), let data = Data(base64Encoded: value),
-           let saved = try? JSONDecoder().decode(ReminderPlan.self, from: data) {
-            if Keychain.get("token")?.hasPrefix(saved.petID + ".") == true {
-                plan = saved
-                publish()
-            } else {
-                remove(saved.ids)
-                Keychain.set(nil, for: storageKey)
-            }
-        }
+    private var signedInPet: ReminderPet? {
+        ReminderPet(token: Keychain.get("token"), slug: Keychain.get("slug"))
     }
 
-    /// Called at launch so a notification tap can be handled before Face ID finishes.
+    init() {
+        guard let pet = signedInPet else {
+            Keychain.set(nil, for: storageKey)
+            Keychain.set(nil, for: legacyKey)
+            return
+        }
+        book.active = pet
+        if let value = Keychain.get(storageKey) {
+            if let data = Data(base64Encoded: value),
+               let saved = try? JSONDecoder().decode(ReminderBook.self, from: data), saved.valid(for: pet) {
+                book = saved
+            } else {
+                Keychain.set(nil, for: storageKey)
+            }
+            Keychain.set(nil, for: legacyKey)
+        } else if let value = Keychain.get(legacyKey) {
+            var migrated = book
+            if let data = Data(base64Encoded: value),
+               let saved = try? JSONDecoder().decode(ReminderPlan.self, from: data), saved.pet == pet {
+                migrated.doses[pet.id] = saved
+            }
+            // Preserve request IDs and snooze deadlines across a matching v1 upgrade.
+            if migrated.valid(for: pet) { commit(migrated, invalidating: true) }
+            if !retryStorage { Keychain.set(nil, for: legacyKey) }
+        }
+        publish()
+    }
+
     func install() {
         guard !installed else { return }
         installed = true
-        center.delegate = delegate
-        Task {
-            await registerCategory()
-            await clearOrphans()
-        }
-    }
-
-    private func registerCategory() async {
-        var categories = await center.notificationCategories()
-        categories = categories.filter { $0.identifier != DoseAction.category }
-        let review = UNNotificationAction(identifier: DoseAction.review, title: "Review doses",
-                                          options: [.foreground, .authenticationRequired])
-        let snooze = UNNotificationAction(identifier: DoseAction.snooze, title: "Remind in 25 min",
-                                          options: [.authenticationRequired])
-        let category = UNNotificationCategory(identifier: DoseAction.category,
-            actions: [review, snooze], intentIdentifiers: [], options: [])
-        categories.insert(category)
-        center.setNotificationCategories(categories)
+        center.install()
+        Task { await reconcile() }
     }
 
     private func publish() {
-        enabled = plan.automatic
+        let plan = book.active.flatMap { book.doses[$0.id] }
+        enabled = plan?.automatic ?? false
         let now = Date()
-        snoozed = plan.entries.compactMapValues { $0.snooze.flatMap { $0 > now ? $0 : nil } }
-        if let pendingReview {
-            if let id = plan.id(for: pendingReview) {
-                if ready { reviewID = id }
-            } else { consumeReview() }
-        }
+        snoozed = plan?.entries.compactMapValues { $0.snooze.flatMap { $0 > now ? $0 : nil } } ?? [:]
+        mealPlan = book.active.flatMap { book.meals[$0.id] }
+        if let review, book.target(for: review.requestID) != review { self.review = nil }
     }
 
-    @discardableResult
-    private func commit(_ next: ReminderPlan) -> Bool {
-        let prior = plan
-        let needsStorage = next.automatic || next.entries.values.contains { $0.snooze != nil }
-        if needsStorage {
-            guard let data = try? JSONEncoder().encode(next) else { return false }
-            let value = data.base64EncodedString()
-            if prior != next { Keychain.set(value, for: storageKey) }
-            guard Keychain.get(storageKey) == value || prior == next else {
-                remove(prior.ids.union(next.ids))
-                plan = ReminderPlan()
-                revision += 1
-                publish()
-                errorMessage = "Couldn’t save reminders. Reopen Upcoming to try again."
-                return false
-            }
-        } else if prior.automatic || prior.entries.values.contains(where: { $0.snooze != nil }) {
+    private func save(_ next: ReminderBook) -> Bool {
+        if next.doses.isEmpty && next.meals.isEmpty {
             Keychain.set(nil, for: storageKey)
+            return Keychain.get(storageKey) == nil
+        }
+        guard let data = try? JSONEncoder().encode(next) else { return false }
+        let value = data.base64EncodedString()
+        Keychain.set(value, for: storageKey)
+        return Keychain.get(storageKey) == value
+    }
+
+    /// A failed new preference leaves the last working plans in place. A committed
+    /// dose or removal must still invalidate its alert even if the disk write fails.
+    @discardableResult
+    private func commit(_ next: ReminderBook, invalidating: Bool = false) -> Bool {
+        let stored = next.stored
+        if retryStorage || stored != book.stored {
+            retryStorage = !save(stored)
+            if retryStorage {
+                errorMessage = "Couldn’t save reminders. Reopen Upcoming to try again."
+                guard invalidating else { return false }
+                Keychain.set(nil, for: storageKey)
+            }
+            Keychain.set(nil, for: legacyKey)
         }
         revision += 1
-        remove(prior.ids.subtracting(next.ids))
-        plan = next
+        center.remove(book.ids.subtracting(next.ids))
+        book = next
         publish()
-        return true
+        return !retryStorage
     }
 
-    private func remove(_ ids: Set<String>) {
-        guard !ids.isEmpty else { return }
-        center.removePendingNotificationRequests(withIdentifiers: Array(ids))
-        center.removeDeliveredNotifications(withIdentifiers: Array(ids))
+    func select(_ pet: ReminderPet, deletingPrevious: Bool = false) {
+        ready = false
+        selection = UUID()
+        errorMessage = nil
+        var next = book
+        next.select(pet, deletingPrevious: deletingPrevious)
+        commit(next, invalidating: true)
+        Task { await reconcile() }
     }
 
-    /// A crash or a restored device might leave alerts without their Keychain mapping.
-    private func clearOrphans() async {
-        let pending = await center.pendingNotificationRequests()
-        let delivered = await center.deliveredNotifications()
-        let identifiers = pending.map(\.identifier) + delivered.map { $0.request.identifier }
-        remove(Set(identifiers.filter { $0.hasPrefix(ReminderPlan.prefix) }).subtracting(plan.ids))
+    func retainFamily(_ pets: [PetRef], token: String) {
+        guard Keychain.get("token") == token, signedInPet == book.active else { return }
+        var next = book
+        next.retain(pets)
+        if next != book { commit(next, invalidating: true) }
     }
 
     func reset() {
         ready = false
+        selection = UUID()
         errorMessage = nil
-        consumeReview()
-        commit(ReminderPlan())
+        review = nil
+        commit(ReminderBook(), invalidating: true)
         Keychain.set(nil, for: storageKey)
-        Task { await clearOrphans() }
+        Keychain.set(nil, for: legacyKey)
+        Task { await reconcile() }
     }
 
-    func cancel(id: String) {
-        guard plan.entries[id] != nil else { return }
-        var updated = plan
-        updated.remove(id: id)
-        commit(updated)
+    /// Save the original alerts for Undo. The durable journal is already on disk.
+    @discardableResult
+    func cancel(_ ids: Set<String>, pet: Pet) -> [String: ReminderPlan.Entry] {
+        guard book.active?.matches(pet) == true, var plan = book.doses[pet.id] else { return [:] }
+        let removed = plan.entries.filter { ids.contains($0.key) }
+        for id in ids { plan.remove(id: id) }
+        var next = book
+        next.doses[pet.id] = plan
+        commit(next, invalidating: true)
+        return removed
     }
 
-    /// A refresh never prompts for permission. Exclude every locally queued or disputed entry.
-    func sync(_ snapshot: UpcomingSnapshot, excluding: Set<String> = []) async {
-        guard Keychain.get("token")?.hasPrefix(snapshot.pet.id + ".") == true else { return }
-        var updated = plan
-        updated.update(from: snapshot, excluding: excluding)
+    func undo(_ removed: [String: ReminderPlan.Entry], snapshot: UpcomingSnapshot, excluding: Set<String>) {
+        guard book.active?.matches(snapshot.pet) == true, var plan = book.doses[snapshot.pet.id] else { return }
+        plan.update(from: snapshot, excluding: excluding)
+        for (id, old) in removed {
+            guard let current = plan.entries[id], old.due == current.due, old.last == current.last else { continue }
+            plan.replace(id, with: old)
+        }
+        var next = book
+        next.doses[plan.petID] = plan
+        commit(next, invalidating: true)
+        Task { await reconcile() }
+    }
+
+    func sync(_ snapshot: UpcomingSnapshot, token: String, excluding: Set<String>) async {
+        guard Keychain.get("token") == token, let pet = signedInPet,
+              pet == book.active, pet.matches(snapshot.pet) else { return }
+        var next = book
+        next.doses[pet.id, default: ReminderPlan()].update(from: snapshot, excluding: excluding)
         ready = true
-        guard commit(updated) else { return }
+        commit(next, invalidating: true)
         await reconcile()
     }
 
-    func setEnabled(_ on: Bool) async {
+    func setEnabled(_ on: Bool, pet: ReminderPet) async {
+        guard pet == book.active, signedInPet == pet else { return }
         errorMessage = nil
-        guard on else {
-            var updated = plan
-            updated.disable()
-            commit(updated)
-            return
+        let context = selection
+        if on {
+            guard ready else {
+                errorMessage = "Refresh this pet’s schedule before enabling reminders."
+                return
+            }
+            guard await permission(prompt: true), context == selection, ready, signedInPet == pet else { return }
         }
-        guard ready, !plan.petID.isEmpty else {
-            errorMessage = "Refresh this pet’s schedule before enabling reminders."
-            return
+        guard var plan = book.doses[pet.id] else { return }
+        if on { plan.automatic = true } else { plan.disable() }
+        var next = book
+        next.doses[pet.id] = plan
+        if commit(next) { await reconcile() }
+    }
+
+    func saveMeal(_ menu: FeedingMenu, pet: ReminderPet) async -> String? {
+        guard menu.isValid else { return "Check the foods, calories and meal times." }
+        let changed = "The open pet changed. Reopen feeding reminders."
+        guard pet == book.active, signedInPet == pet else { return changed }
+        errorMessage = nil
+        if menu.enabled {
+            let context = selection
+            guard await permission(prompt: true) else { return permissionError }
+            guard context == selection, signedInPet == pet else { return changed }
         }
-        let pet = plan.petID
-        guard await permission(prompt: true), ready, pet == plan.petID else { return }
-        var updated = plan
-        updated.automatic = true
-        guard commit(updated) else { return }
+        var next = book
+        next.meals[pet.id] = MealPlan(pet: pet, menu: menu, previous: book.meals[pet.id])
+        guard commit(next) else { return errorMessage }
         await reconcile()
+        return errorMessage
     }
 
     private func permission(prompt: Bool) async -> Bool {
-        let status = await center.notificationSettings().authorizationStatus
-        switch status {
-        case .authorized, .provisional, .ephemeral: return true
-        case .notDetermined where prompt:
-            if (try? await center.requestAuthorization(options: [.alert, .sound])) == true { return true }
-        default: break
-        }
-        errorMessage = "Allow notifications for KareySharey in Settings to get reminders."
-        return false
+        let allowed = await center.permission(prompt: prompt)
+        if !allowed, book.active != nil { errorMessage = permissionError }
+        else if allowed, errorMessage == permissionError { errorMessage = nil }
+        return allowed
     }
 
-    func canSnooze(_ id: String) -> Bool {
-        guard let entry = plan.entries[id] else { return false }
+    func canSnooze(_ id: String, petID: String?) -> Bool {
+        guard let pet = book.active, pet.id == petID, let entry = book.doses[pet.id]?.entries[id] else { return false }
         return entry.due <= Date()
     }
 
-    /// Explicit one-off snoozes are available even when automatic reminders are off.
-    @discardableResult
-    func snooze(_ id: String) async -> Bool {
+    /// An explicit in-app snooze works with automatic alerts off.
+    func snooze(_ id: String, petID: String?) async -> Bool {
+        guard let pet = book.active, pet.id == petID, canSnooze(id, petID: petID),
+              let entry = book.doses[pet.id]?.entries[id] else { return false }
+        return await snoozeDose(id, pet: pet, entry: entry, prompt: true)
+    }
+
+    private func snoozeDose(_ id: String, pet: ReminderPet, entry: ReminderPlan.Entry, prompt: Bool) async -> Bool {
         errorMessage = nil
-        guard let current = plan.entries[id], canSnooze(id),
-              await permission(prompt: true), plan.entries[id] == current,
-              let candidate = plan.snoozeCandidate(id, now: Date()) else { return false }
-        var updated = plan
-        updated.replace(id, with: candidate)
-        guard commit(updated) else { return false }
-        let success = await add(candidate)
-        if !success, plan.entries[id] == candidate {
-            var reverted = plan
-            reverted.replace(id, with: current)
-            commit(reverted)
+        let context = selection
+        guard await permission(prompt: prompt), !prompt || (pet == book.active && context == selection),
+              signedInPet == book.active, var plan = book.doses[pet.id], plan.pet == pet,
+              plan.entries[id] == entry, let later = plan.snoozeCandidate(id, now: Date()) else { return false }
+        plan.replace(id, with: later)
+        var next = book
+        next.doses[pet.id] = plan
+        guard commit(next) else { return false }
+        if await addSnooze(LocalAlert(id: later.requestID, time: .once(later.fire))) { return true }
+        if book.doses[pet.id]?.entries[id] == later {
+            var rollback = book
+            rollback.doses[pet.id]?.replace(id, with: entry)
+            commit(rollback, invalidating: true)
             await reconcile()
         }
-        return success
+        return false
     }
 
-    func consumeReview() {
-        reviewID = nil
-        pendingReview = nil
+    func snoozeToday(_ slot: MealPlan.Slot, pet: ReminderPet) async {
+        guard pet == book.active, let target = book.target(for: slot.requestID), target.pet == pet,
+              let today = slot.occurrence(on: Date()) else { return }
+        await snoozeMeal(target, delivered: today)
     }
 
-    fileprivate func isCurrent(_ requestID: String) -> Bool {
-        plan.ids.contains(requestID) && Keychain.get("token")?.hasPrefix(plan.petID + ".") == true
-    }
-
-    fileprivate func handle(action: String, requestID: String) async {
-        guard isCurrent(requestID), let id = plan.id(for: requestID) else { return }
-        switch action {
-        case DoseAction.snooze: _ = await snooze(id)
-        case UNNotificationDefaultActionIdentifier, DoseAction.review:
-            pendingReview = requestID
-            publish()
-        default: break
+    private func snoozeMeal(_ target: ReminderTarget, delivered: Date) async {
+        let key = target.pet.id
+        guard await permission(prompt: false), isCurrent(target.requestID),
+              var meal = book.meals[key], let i = meal.slots.firstIndex(where: { $0.requestID == target.requestID }),
+              delivered <= Date(), Date().timeIntervalSince(delivered) < 86400 else { return }
+        let old = meal.slots[i].later
+        if let old, old.occurrence >= delivered || Calendar.current.isDate(old.occurrence, inSameDayAs: delivered) { return }
+        errorMessage = nil
+        let later = MealPlan.Later(requestID: MealPlan.prefix + UUID().uuidString, occurrence: delivered,
+                                   fire: Date().addingTimeInterval(Double(meal.menu.snoozeMinutes * 60)))
+        meal.slots[i].later = later
+        var next = book
+        next.meals[key] = meal
+        guard commit(next) else { return }
+        if await addSnooze(LocalAlert(id: later.requestID, time: .once(later.fire))) { return }
+        if let index = book.meals[key]?.slots.firstIndex(where: { $0.later == later }) {
+            var rollback = book
+            rollback.meals[key]?.slots[index].later = old
+            commit(rollback, invalidating: true)
+            await reconcile()
         }
     }
 
+    func consumeReview() { review = nil }
+
+    func isCurrent(_ id: String) -> Bool {
+        signedInPet == book.active && book.target(for: id) != nil
+    }
+
+    func handle(requestID: String, delivered: Date, snooze: Bool) async {
+        guard isCurrent(requestID), let target = book.target(for: requestID) else { return }
+        guard snooze else { review = target; return }
+        switch target.kind {
+        case .medication(let id):
+            guard let entry = book.doses[target.pet.id]?.entries[id] else { return }
+            _ = await snoozeDose(id, pet: target.pet, entry: entry, prompt: false)
+        case .meal:
+            await snoozeMeal(target, delivered: delivered)
+        }
+    }
+
+    /// Notification Center is shared by every pet. Recheck after each suspension.
     private func reconcile() async {
         guard !reconciling else { return }
         reconciling = true
         defer { reconciling = false }
-        // Permission and scheduling calls yield to notification actions. Start a new
-        // pass if a dose changed so other medications still get their reminders.
         while true {
             let start = revision
-            await schedulePass(start: start)
+            let pending = await center.pending()
+            let delivered = await center.delivered()
+            guard revision == start else { continue }
+            let live = book.ids
+            center.remove(pending.union(delivered).filter(LocalAlert.owned).subtracting(live))
+            let alerts = book.schedule(now: Date())
+            if alerts.isEmpty { return }
+            let allowed = await permission(prompt: false)
+            guard revision == start else { continue }
+            guard allowed else {
+                center.remove(live)
+                return
+            }
+            // Reserve space for unrelated categories. Never silently displace a dose for a meal.
+            let other = pending.filter { !LocalAlert.owned($0) }.count
+            let selected = alerts.prefix(max(0, 64 - other))
+            let deferred = alerts.dropFirst(selected.count)
+            if !deferred.isEmpty {
+                center.remove(Set(deferred.map(\.id)).intersection(pending))
+                errorMessage = capacityError
+            } else if errorMessage == capacityError {
+                errorMessage = nil
+            }
+            for alert in selected where !pending.contains(alert.id) {
+                guard revision == start else { break }
+                _ = await add(alert)
+            }
             if revision == start { return }
         }
     }
 
-    private func schedulePass(start: Int) async {
-        let pending = await center.pendingNotificationRequests()
-        guard revision == start else { return }
-        let ids = Set(pending.map(\.identifier).filter { $0.hasPrefix(ReminderPlan.prefix) })
-        remove(ids.subtracting(plan.ids))
-        let upcoming = plan.schedule(now: Date())
-        guard plan.automatic || !upcoming.isEmpty else { return }
-        let allowed = await permission(prompt: false)
-        guard revision == start else { return }
-        guard allowed else {
-            var updated = plan
-            updated.disable()
-            commit(updated)
-            return
+    // A direct action can run independently of a reconciliation pass. Never submit
+    // a 65th request that could evict a medication or an unrelated alert.
+    private func addSnooze(_ alert: LocalAlert) async -> Bool {
+        let pending = await center.pending()
+        guard isCurrent(alert.id) else { return false }
+        if pending.contains(alert.id) { return true }
+        guard pending.count < 64 else {
+            errorMessage = capacityError
+            return false
         }
-        for entry in upcoming where !ids.contains(entry.requestID) {
-            guard revision == start else { return }
-            _ = await add(entry)
-        }
+        return await add(alert)
     }
 
-    private func add(_ entry: ReminderPlan.Entry) async -> Bool {
-        let delay = entry.fire.timeIntervalSinceNow
-        guard delay > 0, isCurrent(entry.requestID) else { return false }
-        let content = UNMutableNotificationContent()
-        content.title = "Medication reminder"
-        content.body = "Open Upcoming to review the schedule and last log."
-        // Keep unchecked alerts live, but stack them together on the lock screen.
-        content.threadIdentifier = DoseAction.category
-        content.categoryIdentifier = DoseAction.category
-        content.sound = .default
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, delay), repeats: false)
-        let request = UNNotificationRequest(identifier: entry.requestID, content: content, trigger: trigger)
+    private func add(_ alert: LocalAlert) async -> Bool {
+        guard isCurrent(alert.id) else { return false }
         do {
-            try await center.add(request)
-            guard isCurrent(entry.requestID) else {
-                remove([entry.requestID])
+            try await center.add(alert)
+            guard isCurrent(alert.id) else {
+                center.remove([alert.id])
                 return false
             }
             return true
         } catch {
-            errorMessage = "A reminder couldn’t be scheduled. Check Upcoming."
+            if isCurrent(alert.id) { errorMessage = "A reminder couldn’t be scheduled. Check Upcoming." }
             return false
         }
     }

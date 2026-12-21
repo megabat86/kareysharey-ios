@@ -60,6 +60,15 @@ struct AccountSheet: View {
                                 ))
                                 .disabled(busy)
                             }
+                            NavigationLink {
+                                AddPetView()
+                            } label: {
+                                Label("Add pet", systemImage: "plus.circle")
+                                    .font(.subheadline.bold())
+                                    .frame(minHeight: 44)
+                            }
+                            .disabled(busy)
+                            .accessibilityIdentifier("account.addPet")
                         }
                     }
                     Text(ReleaseInfo.description)

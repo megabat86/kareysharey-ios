@@ -21,6 +21,7 @@ final class DoseStore: ObservableObject {
         let id = UUID()
         let entries: Set<String>
         let time: Date
+        let alerts: [String: ReminderPlan.Entry]
     }
     @Published private(set) var receipt: Receipt?
 
@@ -34,6 +35,9 @@ final class DoseStore: ObservableObject {
         next.entries.removeAll { saved.entries.contains($0.id) }
         do { try save(next) } catch { return "Couldn’t undo. The entries are still saved." }
         receipt = nil
+        if let cached = next.cached {
+            DoseReminders.shared.undo(saved.alerts, snapshot: cached, excluding: Set(next.pending.keys))
+        }
         Task { await refresh() }
         return nil
     }
@@ -70,23 +74,26 @@ final class DoseStore: ObservableObject {
         guard receipt == nil else { return "Finish the previous log first." }
         guard !details.isEmpty else { return "Review the doses again before saving." }
         guard let token = credential, active(token), var next = journal else { return "Unlock and refresh first." }
+        guard let pet = next.cached?.pet, session?.reminderPet?.matches(pet) == true else {
+            return "Refresh this pet’s schedule first."
+        }
         if let error = next.addGroup(meds, at: time, now: Date(), details: details) { return error }
         do { try save(next) }
         catch { return "Couldn’t save on this phone. No entry was sent." }
+        // Cancel on durable save. Switching pets during the Undo window cannot strand an alert.
+        let alerts = DoseReminders.shared.cancel(Set(meds.map(\.id)), pet: pet)
         if allowUndo {
-            let saved = Receipt(entries: Set(next.entries.suffix(meds.count).map(\.id)), time: time)
+            let saved = Receipt(entries: Set(next.entries.suffix(meds.count).map(\.id)), time: time, alerts: alerts)
             receipt = saved
             Task {
                 try? await Task.sleep(nanoseconds: 7_000_000_000)
                 guard receipt?.id == saved.id else { return }
                 receipt = nil
                 guard active(token) else { return }
-                for med in meds { DoseReminders.shared.cancel(id: med.id) }
                 await refresh()
             }
             return nil
         }
-        for med in meds { DoseReminders.shared.cancel(id: med.id) }
         Task { await refresh() }
         return nil
     }
@@ -109,7 +116,7 @@ final class DoseStore: ObservableObject {
             return nil
         } catch {
             syncing = false
-            if let failure = error as? KareyAPIError, failure == .unauthorized { session?.forget() }
+            if active(token), let failure = error as? KareyAPIError, failure == .unauthorized { session?.forget() }
             await refresh()
             return "Couldn’t confirm this medication. Check Upcoming before adding it again."
         }
@@ -125,12 +132,13 @@ final class DoseStore: ObservableObject {
             try await api.edit(token: token, medication: med, hours: hours, usual: usual)
         } catch {
             syncing = false
-            if let failure = error as? KareyAPIError, failure == .unauthorized { session?.forget() }
+            if active(token), let failure = error as? KareyAPIError, failure == .unauthorized { session?.forget() }
             await refresh()
             return "Couldn’t confirm the change. Check the current settings before trying again."
         }
         syncing = false
-        DoseReminders.shared.cancel(id: med.id)
+        guard active(token), let pet = snapshot?.pet else { return "The open pet changed." }
+        DoseReminders.shared.cancel([med.id], pet: pet)
         await refresh()
         if stale { return "Saved online. Refresh Upcoming to see the new schedule." }
         return nil
@@ -149,6 +157,7 @@ final class DoseStore: ObservableObject {
     private func read(_ token: String) async throws {
         let fresh = try await api.snapshot(token: token)
         guard active(token), var updated = journal else { throw CancellationError() }
+        guard session?.reminderPet?.matches(fresh.pet) == true else { throw KareyAPIError.invalidResponse }
         try updated.reconcile(fresh)
         try save(updated)
         stale = false
@@ -170,7 +179,11 @@ final class DoseStore: ObservableObject {
             if file == nil {
                 guard let petID = token.components(separatedBy: ".").first else { throw KareyAPIError.unauthorized }
                 let disk = try JournalFile(petID: petID)
-                journal = try disk.load()
+                let saved = try disk.load()
+                if let cached = saved.cached, session?.reminderPet?.matches(cached.pet) != true {
+                    throw KareyAPIError.invalidResponse
+                }
+                journal = saved
                 file = disk
             }
             try await read(token)
@@ -199,7 +212,7 @@ final class DoseStore: ObservableObject {
                 try await read(token)
             }
             if active(token), let verified = journal?.cached {
-                await DoseReminders.shared.sync(verified, excluding: Set(pending.keys))
+                await DoseReminders.shared.sync(verified, token: token, excluding: Set(pending.keys))
             }
         } catch {
             guard active(token) else { return }

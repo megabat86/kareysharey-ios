@@ -11,6 +11,9 @@ struct RootView: View {
     @State private var undoError: String?
     @State private var groupReview: DoseBatch?
     @State private var calculator: PetCalculator?
+    @State private var showingMeal = false
+    @State private var switching = false
+    @State private var switchError: String?
 
     var body: some View {
         TabView(selection: $tab) {
@@ -24,6 +27,11 @@ struct RootView: View {
                 .tabItem { Label("Factory", systemImage: "photo.on.rectangle") }.tag(3)
             InAppCalculatorsView()
                 .tabItem { Label("Calculators", systemImage: "plus.forwardslash.minus") }.tag(4)
+        }
+        .safeAreaInset(edge: .top) {
+            if let target = reminders.review, target.pet != session.reminderPet {
+                switchPrompt(target)
+            }
         }
         .safeAreaInset(edge: .bottom) {
             if let saved = doses.receipt {
@@ -50,20 +58,24 @@ struct RootView: View {
             }
             return .handled
         })
-        .sheet(item: $calculator) { tool in
+        .sheet(isPresented: $showingMeal, onDismiss: openReminder) { NavigationStack { FeedingEditor() } }
+        .sheet(item: $calculator, onDismiss: openReminder) { tool in
             NavigationStack { CalculatorPage(tool: tool) }
         }
-        .sheet(item: $doses.selection) { med in
+        .sheet(item: $doses.selection, onDismiss: openReminder) { med in
             DoseReview(med: med).environmentObject(doses)
         }
-        .sheet(item: $groupReview) { batch in
+        .sheet(item: $groupReview, onDismiss: openReminder) { batch in
             GroupDoseReview(batch: batch).environmentObject(doses)
         }
         .environmentObject(doses)
         .environmentObject(emergency)
         .task(id: phase) {
             guard phase == .active else { return }
+            Task { await session.refreshPets() }
             await doses.start(session)
+            guard !Task.isCancelled else { return }
+            openReminder()
             while !Task.isCancelled {
                 let wait: UInt64 = doses.pending.isEmpty ? 60 : 15
                 do { try await Task.sleep(nanoseconds: wait * 1_000_000_000) }
@@ -71,13 +83,51 @@ struct RootView: View {
                 await doses.refresh()
             }
         }
-        .onChange(of: reminders.reviewID, initial: true) { _, _ in openReminder() }
+        .onChange(of: reminders.review, initial: true) { _, _ in
+            switchError = nil
+            openReminder()
+        }
         .onChange(of: doses.syncing) { _, running in if !running { openReminder() } }
     }
 
+    private func switchPrompt(_ target: ReminderTarget) -> some View {
+        let pet = session.pets.first {
+            $0.slug == target.pet.slug && ($0.petID == nil || $0.petID == target.pet.id)
+        }
+        return HStack {
+            VStack(alignment: .leading) {
+                Text(switchError ?? "This reminder is for another pet.").font(.footnote)
+                Button(pet.map { "Switch to \($0.name) to review" } ?? "Refresh pets") {
+                    switching = true
+                    Task {
+                        defer { switching = false }
+                        guard reminders.review == target, !session.locked else { return }
+                        guard let pet else { await session.refreshPets(); return }
+                        do { try await session.switchTo(pet, reviewing: target) }
+                        catch { switchError = "Couldn’t switch pets. Try again." }
+                    }
+                }
+            }
+            Spacer()
+            Button("Dismiss") { reminders.consumeReview() }
+        }
+        .disabled(switching)
+        .padding().background(Theme.card)
+    }
+
     private func openReminder() {
-        guard let id = reminders.reviewID, let snapshot = doses.snapshot,
-              !doses.stale, !doses.syncing else { return }
+        guard phase == .active, !showingMeal, calculator == nil, doses.selection == nil, groupReview == nil,
+              let target = reminders.review, !session.locked, session.reminderPet == target.pet,
+              reminders.isCurrent(target.requestID) else { return }
+        if target.kind == .meal {
+            reminders.consumeReview()
+            showingMeal = true
+            return
+        }
+        guard case .medication(let id) = target.kind, let snapshot = doses.snapshot,
+              target.pet.matches(snapshot.pet), !doses.stale, !doses.syncing,
+              doses.pending[id] == nil, !doses.failed.contains(id),
+              snapshot.medications.contains(where: { $0.id == id }) else { return }
         tab = 1
         let batch = DoseBatch(snapshot: snapshot, now: Date(), calendar: .current,
                               pending: Set(doses.pending.keys), failed: doses.failed,

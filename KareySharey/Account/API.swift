@@ -1,9 +1,15 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// A pet as the sign-in routes return it.
 struct PetRef: Codable, Identifiable, Hashable {
     let name: String
     let slug: String
+    // Public sign-in replies can omit the stable ID returned by the owner family API.
+    var petID: String? = nil
+    enum CodingKeys: String, CodingKey { case name, slug, petID = "id" }
     var id: String { slug }
 }
 
@@ -92,12 +98,14 @@ private struct ErrorBody: Codable {
 /// Talks to the KareySharey Worker. Every call says it's the app, so sign-ins idle out at 90 days.
 enum API {
     static let base = URL(string: "https://kareysharey.com")!
+    static let familyTransport = OwnerTransport()
 
     static func send<T: Decodable>(
         _ method: String,
         _ path: String,
         body: [String: Any]? = nil,
-        token: String? = nil
+        token: String? = nil,
+        transport: (any KareyTransport)? = nil
     ) async throws -> T {
         guard let url = URL(string: path, relativeTo: base) else {
             throw APIError(message: "Bad address", code: nil, lockedUntil: nil, status: 0)
@@ -113,13 +121,20 @@ enum API {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let data: Data
-        let response: URLResponse
+        let status: Int
         do {
-            (data, response) = try await URLSession.shared.data(for: req)
+            if let transport {
+                // Read current membership without cookies, cache or credential-bearing redirects.
+                req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+                (data, status) = try await transport.send(req)
+            } else {
+                let response: URLResponse
+                (data, response) = try await URLSession.shared.data(for: req)
+                status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            }
         } catch {
             throw APIError(message: "Couldn't reach KareySharey. Check your connection and try again.", code: "offline", lockedUntil: nil, status: 0)
         }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let e = try? JSONDecoder().decode(ErrorBody.self, from: data)
             throw APIError(message: e?.error ?? "Something went wrong (\(status)).", code: e?.code, lockedUntil: e?.lockedUntil, status: status)
@@ -180,12 +195,12 @@ enum API {
         try await send("GET", "/api/public/alias-check?alias=\(alias)")
     }
 
-    static func family(token: String) async throws -> PetsReply {
-        try await send("GET", "/api/owner/family", token: token)
+    static func family(token: String, transport: any KareyTransport = familyTransport) async throws -> PetsReply {
+        try await send("GET", "/api/owner/family", token: token, transport: transport)
     }
 
     static func switchPet(slug: String, token: String) async throws -> SignInReply {
-        try await send("POST", "/api/owner/switch", body: ["slug": slug], token: token)
+        try await send("POST", "/api/owner/switch", body: ["slug": slug], token: token, transport: familyTransport)
     }
 
     static func signOut(token: String) async throws -> OkReply {

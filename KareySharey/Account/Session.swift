@@ -13,6 +13,9 @@ final class Session: ObservableObject {
 
     private(set) var screenID = UUID()
 
+    private var familyRequest = UUID()
+    var reminderPet: ReminderPet? { ReminderPet(token: token, slug: slug) }
+
     var signedIn: Bool { token != nil }
 
     init() {
@@ -24,18 +27,36 @@ final class Session: ObservableObject {
 
     /// A fresh sign-in: keep it and open the app.
     func adopt(token: String, slug: String, petName: String?) {
-        if let old = self.token, self.slug != slug {
+        accept(token: token, slug: slug, petName: petName, family: false)
+    }
+
+    func afterDeletion(token: String, slug: String, petName: String?) {
+        accept(token: token, slug: slug, petName: petName, family: true, deleted: true)
+    }
+
+    private func accept(token: String, slug: String, petName: String?, family: Bool, deleted: Bool = false) {
+        guard let pet = ReminderPet(token: token, slug: slug) else { clear(); return }
+        let oldPet = reminderPet
+        if !family {
             DoseReminders.shared.reset()
-            JournalFile.endSession(old)
+            pets = []
+        } else if deleted {
+            pets.removeAll { $0.slug == oldPet?.slug }
+        }
+        if !family || oldPet != pet {
+            JournalFile.endSession(self.token)
             self.petName = nil
         }
-        if self.token != token { screenID = UUID() }
+        familyRequest = UUID()
+        if self.token != token || oldPet != pet { screenID = UUID() }
         self.token = token
         self.slug = slug
         if let petName { self.petName = petName }
         locked = false
         Keychain.set(token, for: "token")
         Keychain.set(slug, for: "slug")
+        guard Keychain.get("token") == token, Keychain.get("slug") == slug else { clear(); return }
+        DoseReminders.shared.select(pet, deletingPrevious: deleted)
         UserDefaults.standard.set(self.petName, forKey: "ks.petName")
         Task { await refreshPets() }
     }
@@ -58,11 +79,20 @@ final class Session: ObservableObject {
 
     /// Loads the account's pets. A sign-in that was ended elsewhere comes back as signed out here.
     func refreshPets() async {
-        guard let token else { return }
+        guard let token, let pet = reminderPet, !locked else { return }
+        let request = UUID()
+        familyRequest = request
         do {
             let reply = try await API.family(token: token)
-            guard self.token == token else { return }
+            guard self.token == token, familyRequest == request else { return }
+            guard reply.pets.contains(where: { $0.slug == pet.slug && ($0.petID == nil || $0.petID == pet.id) }) else {
+                // No linked family. Only the authenticated pet can keep alerts.
+                pets = []
+                DoseReminders.shared.retainFamily([PetRef(name: "", slug: pet.slug, petID: pet.id)], token: token)
+                return
+            }
             pets = reply.pets
+            DoseReminders.shared.retainFamily(pets, token: token)
             if let mine = reply.pets.first(where: { $0.slug == slug }) {
                 petName = mine.name
                 UserDefaults.standard.set(mine.name, forKey: "ks.petName")
@@ -74,18 +104,32 @@ final class Session: ObservableObject {
         }
     }
 
-    func switchTo(_ pet: PetRef) async throws {
-        guard let token else { return }
-        let reply = try await API.switchPet(slug: pet.slug, token: token)
-        guard self.token == token else { return }
-        adopt(token: reply.token, slug: reply.slug ?? pet.slug, petName: pet.name)
+    func switchTo(_ pet: PetRef, reviewing: ReminderTarget? = nil) async throws {
+        guard let token, !locked, pets.contains(pet) else { throw CancellationError() }
+        let reply: SignInReply
+        do {
+            reply = try await API.switchPet(slug: pet.slug, token: token)
+        } catch let e as APIError where e.code == "signed_out" {
+            if self.token == token { clear() }
+            throw e
+        }
+        guard self.token == token, !locked, pets.contains(pet),
+              let target = ReminderPet(token: reply.token, slug: reply.slug ?? pet.slug),
+              target.slug == pet.slug, pet.petID == nil || pet.petID == target.id else {
+            throw CancellationError()
+        }
+        if let reviewing {
+            guard target == reviewing.pet, DoseReminders.shared.review == reviewing else { throw CancellationError() }
+        }
+        accept(token: reply.token, slug: target.slug, petName: pet.name, family: true)
     }
 
     /// Signed in again on this phone (asked for before deleting): keep the new sign-in and end the one it replaces.
     func renew(token new: String, slug: String) async {
-        let old = token
-        adopt(token: new, slug: slug, petName: nil)
-        if let old, old != new { _ = try? await API.signOut(token: old) }
+        guard let old = token, !locked, let current = reminderPet,
+              ReminderPet(token: new, slug: slug) == current else { return }
+        accept(token: new, slug: slug, petName: nil, family: true)
+        if old != new { _ = try? await API.signOut(token: old) }
     }
 
     /// The account, or the sign-in, is gone on the server: forget it here and show sign-in.
@@ -100,6 +144,8 @@ final class Session: ObservableObject {
     }
 
     private func clear() {
+        screenID = UUID()
+        familyRequest = UUID()
         DoseReminders.shared.reset()
         JournalFile.endSession(token)
         token = nil

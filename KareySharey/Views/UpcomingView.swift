@@ -6,10 +6,25 @@ struct UpcomingView: View {
     @ObservedObject private var reminders = DoseReminders.shared
     @State private var showingAlerts = false
     @State private var adding = false
+    @State private var feeding = false
 
     var body: some View {
         Screen("") {
             VStack(spacing: 0) {
+                Button { feeding = true } label: {
+                    HStack {
+                        Label("Feeding", systemImage: "fork.knife")
+                        Spacer()
+                        if let menu = reminders.menu {
+                            Text("\(menu.minutes.count) per day · \(Int(menu.totalKcal.rounded())) kcal")
+                            Image(systemName: menu.enabled ? "bell.fill" : "bell.slash")
+                        } else { Text("Set up meals") }
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal).frame(minHeight: 48)
+                }
+                .background(Theme.card)
                 if let current = store.snapshot {
                     if let message = reminders.errorMessage {
                         Button { showingAlerts = true } label: {
@@ -47,6 +62,7 @@ struct UpcomingView: View {
                     .accessibilityLabel("Dose reminders")
                 }
             }
+            .sheet(isPresented: $feeding) { NavigationStack { FeedingEditor() } }
             .sheet(isPresented: $adding) { AddMedication().environmentObject(store) }
             .sheet(isPresented: $showingAlerts) { ReminderSettings() }
         }
@@ -55,6 +71,7 @@ struct UpcomingView: View {
 
 @MainActor
 private struct ReminderSettings: View {
+    @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var reminders = DoseReminders.shared
     @State private var busy = false
@@ -63,18 +80,20 @@ private struct ReminderSettings: View {
         NavigationStack {
             Form {
                 Section {
+                    Text(session.petName ?? "Your pet").font(.headline)
                     Toggle("Remind me on this iPhone", isOn: Binding(
                         get: { reminders.enabled },
                         set: { enabled in
+                            guard let pet = session.reminderPet else { return }
                             busy = true
                             Task {
-                                await reminders.setEnabled(enabled)
+                                await reminders.setEnabled(enabled, pet: pet)
                                 busy = false
                             }
                         }
                     )).disabled(busy)
                 } footer: {
-                    Text("Alerts cover the next scheduled time for each medication on this pet’s list. Open the app to refresh after a change on the web. Your existing web and text reminders stay on.")
+                    Text("Alerts cover the next scheduled time for each medication on this pet’s list. Other pets keep their alerts. Open each pet to refresh after changes on the web. Your existing web and text reminders stay on.")
                 }
                 Section {
                     Label("Review a dose or snooze for 25 minutes from a notification.", systemImage: "clock")

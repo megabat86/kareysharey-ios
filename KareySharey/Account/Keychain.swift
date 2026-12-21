@@ -11,8 +11,14 @@ enum Keychain {
             kSecAttrService as String: service,
             kSecAttrAccount as String: key
         ]
-        SecItemDelete(query as CFDictionary)
-        guard let value, let data = value.data(using: .utf8) else { return }
+        guard let value else {
+            SecItemDelete(query as CFDictionary)
+            return
+        }
+        let data = Data(value.utf8)
+        // Replacing a multi-pet plan must not delete the last good copy on failure.
+        let changes = [kSecValueData as String: data]
+        guard SecItemUpdate(query as CFDictionary, changes as CFDictionary) == errSecItemNotFound else { return }
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
