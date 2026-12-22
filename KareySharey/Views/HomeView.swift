@@ -130,6 +130,7 @@ private struct HomePhoto: View {
     @State private var archive = FactoryArchive()
     @State private var selection: FactoryPhoto?
     @State private var choosing = false
+    @State private var viewing: FactoryPhoto?
     @State private var retry = 0
     @State private var status: String?
     @State private var loading = false
@@ -168,6 +169,10 @@ private struct HomePhoto: View {
                     .accessibilityAddTraits(.isHeader)
             }
             .background(Color.black.opacity(selection == nil ? 0 : 0.8))
+            .contentShape(Rectangle())
+            .onTapGesture { viewing = selection }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("Open this photo and its Factory details")
             let layout = size.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                 : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
@@ -200,6 +205,9 @@ private struct HomePhoto: View {
         .task(id: retry + refresh) { await load() }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             if pinned == 0 { retry += 1 }
+        }
+        .fullScreenCover(item: $viewing) { item in
+            FactoryViewer(archive: archive, photos: [item], start: 0, pet: pet.name)
         }
         .sheet(isPresented: $choosing) {
             NavigationStack {

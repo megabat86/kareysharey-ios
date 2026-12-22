@@ -238,7 +238,8 @@ struct FactoryImage: View {
     }
 }
 
-private struct FactoryViewer: View {
+@MainActor
+struct FactoryViewer: View {
     let archive: FactoryArchive
     let photos: [FactoryPhoto]
     let pet: String
@@ -287,14 +288,23 @@ private struct FactoryViewer: View {
                     Image(systemName: "chevron.left").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Previous photo").disabled(index == 0)
-                Text(photo.caption.isEmpty ? photo.filename : photo.caption)
-                    .font(.footnote).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                VStack(spacing: 3) {
+                    Text(photo.displayName).font(.subheadline.weight(.semibold))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text([photo.date.isEmpty ? "Date unavailable" : photo.date, photo.place, photo.scene]
+                        .filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.footnote).lineLimit(2)
+                    let specs = [photo.dimensions, photo.fileSize].compactMap { $0 }
+                    if !specs.isEmpty { Text(specs.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }
+                }
+                .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                 Button { move(1) } label: {
                     Image(systemName: "chevron.right").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Next photo").disabled(index + 1 == photos.count)
             }
             .padding(.horizontal, 8)
+            FactoryPhotoActions(archive: archive, photo: photo).id(photo.id)
         }
         .foregroundStyle(Color.white)
         .tint(.white)
@@ -341,7 +351,7 @@ private struct FactoryCaptionLine: View {
                 Text(line ?? photo.note)
                     .font(.callout).multilineTextAlignment(.leading)
                     .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "info.circle").font(.title3).accessibilityHidden(true)
+                Image(systemName: "text.quote").font(.title3).accessibilityHidden(true)
             }
             .padding(.horizontal).frame(minHeight: 44).contentShape(Rectangle())
         }
@@ -366,7 +376,7 @@ private struct FactoryCaptionLine: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding()
                 }
-                .navigationTitle("Photo details")
+                .navigationTitle("Photo notes")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {

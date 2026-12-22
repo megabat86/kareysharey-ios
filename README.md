@@ -54,7 +54,7 @@ Codemagic stamps the checkout before XcodeGen. It inspects the exported executab
 
 **Upcoming → bell** controls the open pet's medication alerts. Each pet keeps the last server-provided next dose and any manual 25-minute snooze. Open each pet to load its schedule or pick up changes made elsewhere. The app never fabricates subsequent dose times or keeps another pet's session token for background reads.
 
-**Home or Upcoming → Meals** shows the last feeding, today’s scheduled meals and a dated history. Tap a time or a notification to log that meal. Record the actual time, optional grams, calories and a note. Tap **Use planned portion** to copy the plan when appropriate. An extra meal needs no schedule. Tap an entry to correct it or delete it. History follows the actual feeding date, even after midnight. Totals identify how many meals have each measurement.
+**Home or Upcoming → Meals** shows the last feeding, today’s scheduled meals and a dated history. Tap Log or a notification to record a feeding. Tap the pencil beside a scheduled time to move that daily meal, or the pencil beside Fed to correct the actual feeding time. Record the actual time, optional grams, calories and a note. Tap **Use planned portion** to copy the plan when appropriate. An extra meal needs no schedule. Use Edit meal to change portions and notes or delete the entry. History follows the actual feeding date, even after midnight. Totals identify how many meals have each measurement.
 
 **Meals → Meal plan** sets one to four times per day. Set grams, calories, both or neither under **Per meal**, or use **Daily foods** for a detailed menu. A meal alert shows the pet, scheduled time, planned serving when known and the last recorded feeding. An unlogged meal gets one follow-up after 45 minutes by default. Set the interval from 1 to 1,440 minutes. A manual snooze replaces that follow-up. Logging the meal clears it. The other meal times stay fixed.
 
@@ -64,7 +64,11 @@ The **Calorie guide** uses edited profile fields and asks for missing inputs. It
 
 ### Storage and routing
 
-The device-only Keychain holds a versioned reminder book. A matching v1 plan migrates with its original request IDs. A verified family switch changes the active pet and closes the prior dose journal. Other pets' alerts stay scheduled. A family refresh prunes removed pets. Meal plans and history live in separate protected files on the iPhone. The first launch migrates existing menus. Signing out or losing a session clears scheduled alerts. Signing back in restores meals for the authenticated pet and reactivates saved plans for verified family members. Meals do not sync between devices. Confirmed pet or account deletion removes the corresponding local meals. The device budget is 64 requests including unrelated alerts. Medication requests take priority and Upcoming surfaces scheduling errors.
+The device-only Keychain holds a versioned reminder book. A matching v1 plan migrates with its original request IDs. A verified family switch changes the active pet and closes the prior dose journal. Other pets' alerts stay scheduled. A family refresh prunes removed pets. Meals and meal plans use the signed-in pet’s KareySharey Records. The website shows them under Records as Meal and Meal plan. These records have the same public visibility as other nonfinancial records. Existing on-device history stays local until the owner chooses Import earlier meals for that pet. Saving a new plan publishes the updated plan.
+
+Protected per-pet files keep an offline cache and the last verified versions. Opening Meals, returning to the app and saving changes request a sync. The app compares local edits with the last confirmed and current online values, reads back writes, and flags conflicting edits. A lost reply is reconciled by the entry’s stable ID before another create. Use Retry sync when offline or after resolving a duplicate in Records. The API has no conditional writes, so simultaneous updates between the read and write can still race.
+
+Signing out or losing a session clears scheduled alerts. Signing back in restores meals for the authenticated pet and reactivates saved plans for verified family members. Confirmed pet or account deletion removes the corresponding local meals. The device budget is 64 requests including unrelated alerts. Medication requests take priority and Upcoming surfaces scheduling errors.
 
 Medication alerts use generic text. Meal alerts use a random slot identifier and dated follow-ups. Alerts contain no tokens. The app schedules up to a week of follow-ups in advance and replenishes them when it opens, refreshes or logs a meal. An early feeding replaces the repeating alert for that slot with dated reminders for the coming week until the next refresh after the skipped time. After unlocking, a reminder for another pet offers a switch. The server must return that pet's identity before a review can open. A notification cannot log a dose. Local grouped logging cancels the selected alerts on durable save. Undo restores alerts for unchanged events only.
 
@@ -79,3 +83,13 @@ The session and notification suites compile temporary copies with platform adapt
     python3 -B Tests/Calculators/check_planner.py /path/to/local/planner
 
 Before release, build with XcodeGen and Xcode on a Mac. Use a test account with two pets and overlapping medication IDs. Verify a cold notification tap before unlock, a switch during Undo, and a denied notification permission. Confirm the meal preview, a tap to log, automatic follow-up cancellation, an overnight feeding and restoration after signing back in. Check the planner import in WKWebView, including a manual unit and a locale with decimal commas. Verify Add pet with a test account and a duplicate address.
+
+
+## Factory photo viewer
+
+Open a photo from Home or Factory. The viewer shows the filename, capture date when available, place, pixel dimensions and file size. Info includes the published notes, archive metadata, ratings, direct link and camera details when the original contains them. An undated file stays undated. Web opens that photo, using the browser JPEG when the original is HEIC. Browse The Factory opens the gallery separately.
+
+Save downloads the original for Photos or Files. The app asks for add-only Photos permission when saving there. A preview-only image is labeled explicitly. Copy original link and Share link use the filtered archive’s resource URL without owner credentials.
+
+    swiftc -swift-version 5 KareySharey/Service/*.swift KareySharey/Views/FactoryLanguage.swift KareySharey/Views/FactoryArchive.swift Tests/Factory/CaptionChecks.swift -o /tmp/factory-checks
+    /tmp/factory-checks

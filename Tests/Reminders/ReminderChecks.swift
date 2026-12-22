@@ -73,6 +73,56 @@ struct ReminderChecks {
         print("Passed overnight follow-up routing and early meal suppression")
     }
 
+    static func checkMovedMeals() throws {
+        let calendar = Calendar.current
+        let now = calendar.date(from: DateComponents(year: 2026, month: 1, day: 19, hour: 9))!
+        func at(_ hour: Int, _ minute: Int = 0) -> Date {
+            calendar.date(bySettingHour: hour, minute: minute, second: 0, of: now)!
+        }
+        let pet = identity(a)
+        var food = menu(2)
+        food.minutes = [480, 1080]
+        food.enabled = false
+        var plan = MealPlan(pet: pet, menu: food, now: now)
+        let fed = MealEntry(scheduled: at(8), fedAt: at(8, 10), grams: 75, kcal: nil, note: "Finished")
+        plan.updateCompletions([fed], now: now)
+        food.minutes = [600, 1080]
+        plan = MealPlan(pet: pet, menu: food, previous: plan, now: now)
+        plan.updateCompletions([fed], now: now)
+        precondition(plan.slots.isEmpty && plan.originalOccurrence(at(10)) == at(8))
+        let data = try JSONEncoder().encode(plan)
+        plan = try JSONDecoder().decode(MealPlan.self, from: data)
+        food.enabled = true
+        food.minutes = [1080, 1425]
+        plan = MealPlan(pet: pet, menu: food, previous: plan, now: now)
+        plan.updateCompletions([fed], now: now)
+        let moved = at(23, 45)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: moved)!
+        precondition(plan.originalOccurrence(moved) == fed.scheduled && plan.lastFed == fed.fedAt)
+        precondition(plan.originalOccurrence(tomorrow) == tomorrow && plan.originalOccurrence(at(10)) == at(10))
+        precondition(plan.completed?.contains(at(10)) == false)
+        let slot = plan.slots[1]
+        func alerts(_ value: MealPlan, _ date: Date) -> Set<String> {
+            Set(ReminderBook(active: pet, meals: [pet.id: value]).schedule(now: date).map(\.id))
+        }
+        let today = alerts(plan, now)
+        precondition(!today.contains(slot.requestID) && !today.contains(slot.datedID(moved)))
+        precondition(today.contains(slot.datedID(tomorrow, primary: true)))
+        precondition(today.contains(plan.slots[0].requestID))
+        let midnight = calendar.startOfDay(for: tomorrow)
+        var reopened = MealPlan(pet: pet, menu: food, previous: plan, now: midnight)
+        reopened.updateCompletions([fed], now: midnight)
+        let nextDay = alerts(reopened, midnight)
+        precondition(nextDay.contains(slot.requestID) && !nextDay.contains(slot.datedID(moved)))
+        let sibling = MealPlan(pet: identity(b), menu: food, previous: plan, now: now)
+        precondition(sibling.originalOccurrence(moved) == moved && sibling.completed == nil)
+        plan.updateCompletions([], now: now)
+        precondition(plan.originalOccurrence(moved) == moved && plan.completed == nil)
+        let afterDelete = alerts(plan, now)
+        precondition(afterDelete.contains(slot.requestID) && afterDelete.contains(slot.datedID(moved)))
+        print("Passed repeated time changes, alerts off, restart, overnight suppression, pet isolation and deletion")
+    }
+
     static func checkMealLog() async throws {
         let first = Pet(id: "journal-one", name: "Example A", slug: "journal-a")
         let second = Pet(id: "journal-two", name: "Example B", slug: "journal-b")
@@ -289,6 +339,7 @@ struct ReminderChecks {
         precondition(DoseReminders().menu == nil && Keychain.get(savedKey) == nil)
         print("Passed interrupted permission, denial, reset during add, unrelated alerts and invalid storage")
         checkCalendar()
+        try checkMovedMeals()
         try await checkMealLog()
     }
 }

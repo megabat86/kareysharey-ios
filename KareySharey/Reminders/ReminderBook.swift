@@ -47,10 +47,7 @@ struct MealPlan: Codable, Equatable {
         }
 
         func occurrence(on day: Date, calendar: Calendar = .current) -> Date? {
-            guard let date = calendar.date(bySettingHour: minute / 60, minute: minute % 60,
-                                           second: 0, of: day),
-                  calendar.isDate(date, inSameDayAs: day) else { return nil }
-            return date
+            MealPlan.occurrence(minute, on: day, calendar: calendar)
         }
     }
     struct Later: Codable, Equatable {
@@ -67,15 +64,55 @@ struct MealPlan: Codable, Equatable {
     // Keep just the scheduling data needed to suppress a reminder and show the last meal.
     var completed: Set<Date>?
     var lastFed: Date?
+    // A move changes the daily schedule, never a recorded feeding. Key by the
+    // exact new occurrence so tomorrow's meal is independent, even with alerts off.
+    private var movedMeals: [Date: Date]?
+
+    private static func occurrence(_ minute: Int, on day: Date, calendar: Calendar = .current) -> Date? {
+        guard let date = calendar.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: day),
+              calendar.isDate(date, inSameDayAs: day) else { return nil }
+        return date
+    }
+
+    func originalOccurrence(_ date: Date) -> Date { movedMeals?[date] ?? date }
+
+    private mutating func refreshCompleted(_ logged: Set<Date>) {
+        // A deletion or a separate history entry at the new time breaks the link.
+        let moves = (movedMeals ?? [:]).filter { logged.contains($0.value) && !logged.contains($0.key) }
+        movedMeals = moves.isEmpty ? nil : moves
+        completed = logged.isEmpty ? nil : logged.union(moves.keys)
+    }
 
     mutating func updateCompletions(_ entries: [MealEntry], now: Date = Date()) {
         let recent = Set(entries.compactMap(\.scheduled).filter { $0 > now.addingTimeInterval(-48 * 3600) })
-        completed = recent.isEmpty ? nil : recent
+        refreshCompleted(recent)
         lastFed = entries.map(\.fedAt).max()
         for i in slots.indices {
             if let later = slots[i].later, let due = slots[i].occurrence(on: later.occurrence),
-               recent.contains(due) { slots[i].later = nil }
+               completed?.contains(due) == true { slots[i].later = nil }
         }
+    }
+
+    private mutating func carryCompletions(from prior: MealPlan, now: Date) {
+        let oldTimes = Set(prior.menu.minutes.compactMap { Self.occurrence($0, on: now) })
+        let newTimes = Set(menu.minutes.compactMap { Self.occurrence($0, on: now) })
+        let moves = prior.movedMeals ?? [:]
+        let logged = (prior.completed ?? []).subtracting(moves.keys)
+        // Keep yesterday's completion while a follow-up could still cross midnight.
+        var retained = moves.filter {
+            !Calendar.current.isDate($0.key, inSameDayAs: now) ||
+                (newTimes.contains($0.key) && !newTimes.contains($0.value))
+        }
+        let removed = oldTimes.subtracting(newTimes)
+        let added = newTimes.subtracting(oldTimes)
+        // Only a one-for-one change identifies which slot moved. Never guess
+        // when the full plan editor replaces multiple times at once.
+        if removed.count == 1, added.count == 1, let old = removed.first, let new = added.first {
+            let original = prior.originalOccurrence(old)
+            if logged.contains(original), !newTimes.contains(original) { retained[new] = original }
+        }
+        movedMeals = retained
+        refreshCompleted(logged)
     }
 
     func match(_ request: String, delivered: Date) -> (slot: Slot, due: Date)? {
@@ -115,17 +152,17 @@ struct MealPlan: Codable, Equatable {
         return MealNotice(title: title, body: body, followUp: followUp)
     }
 
-    init(pet: ReminderPet, menu: FeedingMenu, previous: MealPlan? = nil) {
+    init(pet: ReminderPet, menu: FeedingMenu, previous: MealPlan? = nil, now: Date = Date()) {
         self.pet = pet
         self.menu = menu
         let saved = previous?.pet == pet ? previous : nil
         self.displayName = saved?.displayName
-        self.completed = saved?.completed
         self.lastFed = saved?.lastFed
         let prior = saved?.slots ?? []
         slots = menu.enabled ? menu.minutes.map { minute in
-            prior.first { $0.minute == minute } ?? Slot(minute: minute, requestID: Self.prefix + UUID().uuidString, startsAt: Date())
+            prior.first { $0.minute == minute } ?? Slot(minute: minute, requestID: Self.prefix + UUID().uuidString, startsAt: now)
         } : []
+        if let saved { carryCompletions(from: saved, now: now) }
     }
 }
 

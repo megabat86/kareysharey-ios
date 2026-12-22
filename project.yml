@@ -29,6 +29,7 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: "NO"
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Save the Factory photo you choose to your photo library."
         INFOPLIST_KEY_NSFaceIDUsageDescription: "Face ID opens KareySharey without signing in again."
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.lifestyle
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

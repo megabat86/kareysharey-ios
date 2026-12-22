@@ -11,6 +11,9 @@ struct MealLogView: View {
     @State private var opening: Date?
     @State private var draft: MealDraft?
     @State private var settings = false
+    @State private var timeEdit: MealTimeEdit?
+    @State private var confirmImport = false
+    @State private var confirmServer = false
 
     init(pet: ReminderPet, scheduled: Date?) {
         self.pet = pet
@@ -45,7 +48,8 @@ struct MealLogView: View {
         }
     }
 
-    private func open(_ scheduled: Date) {
+    private func open(_ date: Date) {
+        let scheduled = reminders.mealPlan?.originalOccurrence(date) ?? date
         let entry = reminders.mealEntries.first { $0.scheduled == scheduled }
         draft = MealDraft(entry: entry, scheduled: scheduled, time: Date())
     }
@@ -75,8 +79,11 @@ struct MealLogView: View {
                     ForEach(menu.minutes, id: \.self) { minute in
                         if let date = Calendar.current.date(bySettingHour: minute / 60, minute: minute % 60,
                                                             second: 0, of: day) {
-                            slot(date)
+                            slot(date, minute: minute, menu: menu)
                         }
+                    }
+                    if let warning = reminders.errorMessage {
+                        Text(warning).font(.footnote).foregroundStyle(Theme.alert)
                     }
                 }
             }
@@ -85,18 +92,11 @@ struct MealLogView: View {
                 if history.isEmpty {
                     Text("No meals logged for this day.").foregroundStyle(Theme.sub)
                 }
-                ForEach(history) { entry in
-                    Button {
-                        draft = MealDraft(entry: entry, scheduled: entry.scheduled, time: entry.fedAt)
-                    } label: {
-                        historyRow(entry)
-                    }
-                    .accessibilityHint("Edit this meal")
-                }
+                ForEach(history) { entry in historyRow(entry) }
             } header: {
                 Text("Meals logged · \(history.count)")
             } footer: {
-                Text("Meal history is saved on this iPhone.")
+                syncFooter
             }
         }
         .scrollContentBackground(.hidden)
@@ -120,13 +120,67 @@ struct MealLogView: View {
                 Button("Meal plan") { settings = true }
             }
         }
+        .onAppear {
+            if !reminders.syncingMeals { reminders.requestMealSync() }
+        }
+        .confirmationDialog("Add earlier meals to Records?", isPresented: $confirmImport, titleVisibility: .visible) {
+            Button("Import earlier meals") {
+                guard !session.locked, session.reminderPet == pet else { return }
+                reminders.importEarlierMeals(for: pet)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This adds this pet’s earlier meal history, notes and plan to KareySharey. Anyone with the pet’s public link can see them.")
+        }
+        .confirmationDialog("Use the versions in Records?", isPresented: $confirmServer, titleVisibility: .visible) {
+            Button("Use Records versions", role: .destructive) {
+                guard !session.locked, session.reminderPet == pet else { return }
+                reminders.requestMealSync(preferServer: reminders.mealConflicts)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Only conflicting changes on this device will be replaced, including any meals deleted online.")
+        }
         .sheet(isPresented: $settings, onDismiss: openPending) { NavigationStack { FeedingEditor() } }
+        .sheet(item: $timeEdit, onDismiss: openPending) { edit in
+            NavigationStack {
+                MealTimeEditor(pet: pet, edit: edit) { savedDay in
+                    if let savedDay { day = savedDay }
+                    timeEdit = nil
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
         .onChange(of: reminders.review, initial: true) { _, _ in openPending() }
+    }
+
+    private var syncFooter: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if reminders.syncingMeals {
+                Label("Syncing with KareySharey…", systemImage: "arrow.triangle.2.circlepath")
+            } else if let issue = reminders.mealSyncIssue {
+                Text(issue).foregroundStyle(Theme.alert)
+                if !reminders.mealConflicts.isEmpty {
+                    Button("Use versions in Records") { confirmServer = true }
+                }
+                Button("Retry sync") { reminders.requestMealSync() }
+            } else if reminders.mealsVerified {
+                Label(reminders.mealImportAvailable ? "New meals synced to Records" : "Synced to KareySharey Records",
+                      systemImage: "checkmark.icloud")
+            }
+            if reminders.mealImportAvailable {
+                Text("Earlier meals or a plan are still on this device. Import them to see them online.")
+                Button("Import earlier meals") { confirmImport = true }
+                    .disabled(reminders.syncingMeals)
+            }
+            Text("Anyone with this pet’s public link can see meal records and notes.")
+        }
+        .buttonStyle(.borderless)
     }
 
     // The previous meal’s history may still be open when the next banner is tapped.
     private func openPending() {
-        guard !settings, !session.locked, pet == session.reminderPet, let target = reminders.review,
+        guard !settings, timeEdit == nil, !session.locked, pet == session.reminderPet, let target = reminders.review,
               target.pet == pet, target.kind == .meal, reminders.isCurrent(target.requestID),
               let due = reminders.reviewMealDate else { return }
         open(due)
@@ -150,52 +204,68 @@ struct MealLogView: View {
         }
     }
 
-    private func slot(_ date: Date) -> some View {
-        let entry = reminders.mealEntries.first { $0.scheduled == date }
+    private func slot(_ date: Date, minute: Int, menu: FeedingMenu) -> some View {
+        let original = reminders.mealPlan?.originalOccurrence(date) ?? date
+        let entry = reminders.mealEntries.first { $0.scheduled == original }
         let previous = reminders.mealEntries.first {
-            guard let scheduled = $0.scheduled, scheduled < date else { return false }
+            guard $0.id != entry?.id, let scheduled = $0.scheduled, scheduled < date else { return false }
             return Calendar.current.dateComponents([.hour, .minute], from: scheduled) ==
                 Calendar.current.dateComponents([.hour, .minute], from: date)
         }
-        return Button { open(date) } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(clock(date)).foregroundStyle(Theme.ink)
-                    Spacer()
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Button {
+                    timeEdit = MealTimeEdit(screen: session.screenID, target: .daily(menu, minute))
+                } label: {
+                    Label(clock(date), systemImage: "pencil").frame(minHeight: 44)
+                }
+                .accessibilityLabel("Change daily meal time, \(clock(date))")
+                Spacer()
+                Button { open(date) } label: {
                     if let entry {
                         Label("Fed \(stamp(entry.fedAt))", systemImage: "checkmark.circle.fill")
                     } else {
                         Label("Log", systemImage: "plus.circle")
                     }
                 }
-                .font(.subheadline.weight(.semibold))
-                if let previous {
-                    Text("Previously fed \(previous.fedAt.formatted(date: .abbreviated, time: .shortened))")
-                        .font(.footnote).foregroundStyle(Theme.sub)
-                }
+                .frame(minHeight: 44)
+                .accessibilityHint(entry == nil ? "Log this scheduled meal" : "Edit this meal")
             }
-            .monospacedDigit().frame(minHeight: 44)
+            .font(.subheadline.weight(.semibold))
+            if let previous {
+                Text("Previously fed \(previous.fedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.footnote).foregroundStyle(Theme.sub)
+            }
         }
-        .accessibilityHint(entry == nil ? "Log this scheduled meal" : "Edit this meal")
+        .monospacedDigit().buttonStyle(.borderless)
     }
 
     private func historyRow(_ entry: MealEntry) -> some View {
         let amount = mealAmounts(entry.grams, entry.kcal)
-        return HStack {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Fed \(clock(entry.fedAt))").font(.headline).foregroundStyle(Theme.ink)
-                if let scheduled = entry.scheduled {
-                    let same = Calendar.current.isDate(scheduled, inSameDayAs: entry.fedAt)
-                    Text("Scheduled \(scheduled.formatted(date: same ? .omitted : .abbreviated, time: .shortened))")
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Button {
+                    timeEdit = MealTimeEdit(screen: session.screenID, target: .logged(entry))
+                } label: {
+                    Label("Fed \(clock(entry.fedAt))", systemImage: "pencil")
+                        .font(.headline).frame(minHeight: 44)
                 }
-                if !amount.isEmpty { Text(amount).fontWeight(.semibold) }
-                if !entry.note.isEmpty { Text(entry.note).lineLimit(2) }
+                .accessibilityLabel("Change feeding time, \(clock(entry.fedAt))")
+                Spacer()
+                Button("Edit meal") {
+                    draft = MealDraft(entry: entry, scheduled: entry.scheduled, time: entry.fedAt)
+                }
+                .frame(minHeight: 44)
             }
-            .font(.subheadline).foregroundStyle(Theme.sub)
-            Spacer()
-            Image(systemName: "pencil").accessibilityHidden(true)
+            .buttonStyle(.borderless)
+            if let scheduled = entry.scheduled {
+                let same = Calendar.current.isDate(scheduled, inSameDayAs: entry.fedAt)
+                Text("Scheduled \(scheduled.formatted(date: same ? .omitted : .abbreviated, time: .shortened))")
+            }
+            if !amount.isEmpty { Text(amount).fontWeight(.semibold) }
+            if !entry.note.isEmpty { Text(entry.note).lineLimit(2) }
         }
-        .frame(minHeight: 44)
+        .font(.subheadline).foregroundStyle(Theme.sub)
     }
 
     private func clock(_ date: Date) -> String {
@@ -204,6 +274,154 @@ struct MealLogView: View {
 
     private func stamp(_ date: Date) -> String {
         Calendar.current.isDateInToday(date) ? clock(date) : date.formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+private struct MealTimeEdit: Identifiable {
+    enum Target {
+        case daily(FeedingMenu, Int)
+        case logged(MealEntry)
+    }
+
+    let id = UUID()
+    let screen: UUID
+    let target: Target
+
+    // Recurring times use wall-clock minutes, independent of today's daylight saving transition.
+    var initial: Date {
+        switch target {
+        case .daily(_, let minute): return Date(timeIntervalSinceReferenceDate: Double(minute * 60))
+        case .logged(let entry): return entry.fedAt
+        }
+    }
+}
+
+@MainActor
+private struct MealTimeEditor: View {
+    let pet: ReminderPet
+    let edit: MealTimeEdit
+    let finish: (Date?) -> Void
+    @EnvironmentObject private var session: Session
+    @ObservedObject private var reminders = DoseReminders.shared
+    @State private var selected: Date
+    @State private var saving = false
+    @State private var issue: String?
+    @State private var savedWithWarning = false
+    private let utc = TimeZone(secondsFromGMT: 0)!
+
+    init(pet: ReminderPet, edit: MealTimeEdit, finish: @escaping (Date?) -> Void) {
+        self.pet = pet
+        self.edit = edit
+        self.finish = finish
+        _selected = State(initialValue: edit.initial)
+    }
+
+    private var minute: Int {
+        let parts = Calendar.current.dateComponents(in: utc, from: selected)
+        return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+    }
+
+    private var validation: String? {
+        guard !session.locked, session.reminderPet == pet, session.screenID == edit.screen,
+              reminders.mealHistoryError == nil else { return "Reopen Meals for the current pet." }
+        switch edit.target {
+        case .daily(let menu, let original):
+            guard let plan = reminders.mealPlan, plan.pet == pet, plan.menu == menu, menu.minutes.contains(original) else {
+                return "The meal plan changed. Reopen this time."
+            }
+            if minute != original, menu.minutes.contains(minute) { return "Another meal uses this time." }
+            // A moved, completed meal still owns its original timestamp in today's history.
+            let now = Date()
+            func today(_ time: Int) -> Date? {
+                Calendar.current.date(bySettingHour: time / 60, minute: time % 60, second: 0, of: now)
+            }
+            if let before = today(original), let after = today(minute),
+               after != plan.originalOccurrence(before),
+               reminders.mealEntries.contains(where: { $0.scheduled == after }) {
+                return "Another feeding is already linked to this time today."
+            }
+        case .logged(let entry):
+            guard reminders.mealEntries.contains(entry) else { return "This meal changed. Reopen it in history." }
+            if selected > Date() { return "Choose a feeding time in the past." }
+        }
+        return nil
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                switch edit.target {
+                case .daily:
+                    DatePicker("Daily meal time", selection: $selected, displayedComponents: .hourAndMinute)
+                        .datePickerStyle(.wheel).labelsHidden().environment(\.timeZone, utc)
+                case .logged:
+                    DatePicker("Fed at", selection: $selected, in: ...Date())
+                        .datePickerStyle(.wheel).labelsHidden()
+                }
+            } header: {
+                Text(session.petName ?? "Your pet")
+            } footer: {
+                if let validation {
+                    Text(validation).foregroundStyle(Theme.alert)
+                } else {
+                    switch edit.target {
+                    case .daily: Text("Changes this meal’s daily schedule. Past feedings stay as recorded.")
+                    case .logged: Text("Changes when this meal was eaten. The daily schedule stays the same.")
+                    }
+                }
+            }
+        }
+        .disabled(saving)
+        .interactiveDismissDisabled(saving)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { finish(nil) }.disabled(saving)
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(saving ? "Saving…" : "Save") {
+                    guard !saving else { return }
+                    saving = true
+                    Task { await save() }
+                }
+                .disabled(saving || selected == edit.initial || validation != nil)
+            }
+        }
+        .alert(savedWithWarning ? "Time saved" : "Couldn’t change time", isPresented: Binding(
+            get: { issue != nil }, set: { if !$0 { issue = nil } }
+        )) {
+            Button("OK") { if savedWithWarning { finish(nil) } }
+        } message: { Text(issue ?? "") }
+    }
+
+    private var title: String {
+        switch edit.target {
+        case .daily: return "Daily meal time"
+        case .logged: return "Actual feeding time"
+        }
+    }
+
+    private func save() async {
+        defer { saving = false }
+        if let validation { issue = validation; return }
+        switch edit.target {
+        case .daily(var menu, let original):
+            menu.minutes = menu.minutes.map { $0 == original ? minute : $0 }.sorted()
+            let error = await reminders.saveMeal(menu, pet: pet, petName: session.petName)
+            guard session.screenID == edit.screen, session.reminderPet == pet, !session.locked else { return }
+            if let error {
+                savedWithWarning = reminders.menu == menu
+                issue = error
+            } else {
+                finish(nil)
+            }
+        case .logged(let entry):
+            let updated = MealEntry(id: entry.id, scheduled: entry.scheduled, fedAt: selected,
+                                    grams: entry.grams, kcal: entry.kcal, note: entry.note)
+            issue = reminders.logMeal(updated, replacing: entry, pet: pet)
+            if issue == nil { finish(selected) }
+        }
     }
 }
 
@@ -292,11 +510,12 @@ private struct MealEntryForm: View {
                     Text("Enter zero or a positive number, or clear the field.").foregroundStyle(Theme.alert)
                 } else {
                     Text("Enter grams, calories, both, or just the time.")
+                    Text("New meals and notes appear in Records and are visible to anyone with this pet’s public link.")
                 }
             }
             if draft.original != nil {
                 Button("Delete meal", role: .destructive) { confirmDelete = true }
-                    .confirmationDialog("Delete this meal from history?", isPresented: $confirmDelete,
+                    .confirmationDialog("Delete this meal from history and any synced record?", isPresented: $confirmDelete,
                                         titleVisibility: .visible) {
                         Button("Delete meal", role: .destructive) { save(deleting: true) }
                         Button("Cancel", role: .cancel) {}

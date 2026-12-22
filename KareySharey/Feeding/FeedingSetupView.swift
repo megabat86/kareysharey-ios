@@ -202,7 +202,7 @@ struct FeedingSetupView: View {
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Meal alerts show your pet’s name, the scheduled time and any planned amounts. Each unlogged meal gets one follow-up. Snoozing restarts that interval.")
-                Text("Signing out pauses alerts and keeps the plan on this iPhone.")
+                Text("Saving adds the plan to KareySharey Records, visible to anyone with this pet’s public link. Signing out pauses alerts.")
             }
         }
     }

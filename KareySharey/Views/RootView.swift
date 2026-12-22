@@ -89,6 +89,9 @@ struct RootView: View {
                 let wait: UInt64 = doses.pending.isEmpty ? 60 : 15
                 do { try await Task.sleep(nanoseconds: wait * 1_000_000_000) }
                 catch { break }
+                if reminders.mealSyncIssue != nil && reminders.mealConflicts.isEmpty && !reminders.syncingMeals {
+                    reminders.requestMealSync()
+                }
                 await doses.refresh()
             }
         }

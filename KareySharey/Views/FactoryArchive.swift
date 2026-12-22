@@ -13,6 +13,38 @@ struct FactoryPhoto: Identifiable, Sendable {
     let filename: String
     let preview: URL
     let detail: URL?
+    let original: URL?
+    let pixelWidth: Int?
+    let pixelHeight: Int?
+    let byteCount: Int64?
+    let genre: String
+    let people: String
+    let coordinates: String?
+    let ratings: [String: Double]
+    let sunElevation: Double?
+    let approximateCity: String
+
+    var displayName: String {
+        if !filename.isEmpty { return filename }
+        return original?.lastPathComponent ?? "Photo #\(id)"
+    }
+
+    var dimensions: String? {
+        guard let pixelWidth, let pixelHeight else { return nil }
+        return "\(pixelWidth) × \(pixelHeight) px"
+    }
+
+    var fileSize: String? { byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } }
+
+    // The archive publishes a JPEG browser copy for HEIC. The original is
+    // always a separate, explicit target for Save and Copy original link.
+    var browserURL: URL { detail ?? original ?? preview }
+    var directURL: URL { original ?? preview }
+    var isStill: Bool {
+        guard let original else { return false }
+        return ["heic", "heif", "jpg", "jpeg", "png", "webp", "gif", "tif", "tiff", "dng"]
+            .contains(original.pathExtension.lowercased())
+    }
     let searchText: String
     let extraTerms: String
 
@@ -29,7 +61,35 @@ struct FactoryPhoto: Identifiable, Sendable {
         self.preview = preview
         date = text(2).replacingOccurrences(of: "T", with: " ")
         favorite = row[7] as? Int == 1
-        filename = text(8)
+        let name = text(8)
+        filename = name.contains("/") || name.contains("\\") ||
+            name.rangeOfCharacter(from: .controlCharacters) != nil ? "" : name
+        func positive(_ index: Int) -> Int? {
+            guard row.indices.contains(index), let number = row[index] as? Int, number > 0 else { return nil }
+            return number
+        }
+        pixelWidth = positive(18)
+        pixelHeight = positive(19)
+        byteCount = positive(25).map { Int64($0) }
+        let genres = ["Mushy", "Lying down", "Sleeping", "Action", "Scenic", "With person", "Portrait", "Silly"]
+        if let index = row[3] as? Int, genres.indices.contains(index) { genre = genres[index] }
+        else { genre = "" }
+        people = text(26)
+        approximateCity = text(16)
+        let pair = text(23).split(separator: ",")
+        if pair.count == 2, let lat = Double(pair[0]), let lon = Double(pair[1]),
+           (-90...90).contains(lat), (-180...180).contains(lon) { coordinates = text(23) }
+        else { coordinates = nil }
+        var scores = [String: Double]()
+        for (index, label) in [(4, "Cute"), (5, "Silly"), (6, "Eye"), (9, "Melt · crowned"),
+                               (10, "Melt · random"), (11, "Crowned score"), (12, "Random score"),
+                               (13, "Blend score"), (20, "Sharpness")] {
+            if let value = row[index] as? NSNumber, value.doubleValue >= 0,
+               index != 20 || value.doubleValue > 0 { scores[label] = value.doubleValue }
+        }
+        ratings = scores
+        if let sun = row[15] as? NSNumber, (-90...90).contains(sun.doubleValue) { sunElevation = sun.doubleValue }
+        else { sunElevation = nil }
         place = text(22).isEmpty ? text(16) : text(22)
         scene = text(21)
         note = text(27)
@@ -38,13 +98,14 @@ struct FactoryPhoto: Identifiable, Sendable {
         extraTerms = FactoryTerms.extras(note: note, scene: scene, date: date, favorite: favorite)
 
         // Prefer the archive's JPEG copy of a HEIC. Don't download raw files or videos on swipe.
-        let original = text(24)
-        let ext = (original as NSString).pathExtension.lowercased()
-        if ext == "heic", (filename as NSString).pathExtension.lowercased() == ext {
+        let asset = Self.asset(text(24), prefix: "o")
+        original = asset
+        let ext = asset?.pathExtension.lowercased() ?? ""
+        if ext == "heic", asset?.lastPathComponent == filename, (filename as NSString).pathExtension.lowercased() == ext {
             detail = Self.asset("j/" + (filename as NSString).deletingPathExtension + ".jpg", prefix: "j")
-        } else if ["jpg", "jpeg", "png"].contains(ext), let bytes = row[25] as? Int,
+        } else if ["jpg", "jpeg", "png"].contains(ext), let bytes = byteCount,
                   (1...18_000_000).contains(bytes) {
-            detail = Self.asset(original, prefix: "o")
+            detail = asset
         } else {
             detail = nil
         }
@@ -53,7 +114,7 @@ struct FactoryPhoto: Identifiable, Sendable {
     private static func asset(_ path: String, prefix: String) -> URL? {
         let parts = path.components(separatedBy: "/")
         guard parts.first == prefix, parts.count == (prefix == "t" ? 3 : 2),
-              !path.contains("\\"), !path.contains("%"),
+              !path.contains("\\"), !path.contains("%"), !path.contains("?"), !path.contains("#"),
               path.rangeOfCharacter(from: .controlCharacters) == nil,
               !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
         return parts.reduce(FactoryArchive.host) { $0.appendingPathComponent($1, isDirectory: false) }
