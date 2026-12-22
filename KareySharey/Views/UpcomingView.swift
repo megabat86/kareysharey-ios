@@ -6,19 +6,22 @@ struct UpcomingView: View {
     @ObservedObject private var reminders = DoseReminders.shared
     @State private var showingAlerts = false
     @State private var adding = false
-    @State private var feeding = false
+    let showMeals: () -> Void
 
     var body: some View {
         Screen("") {
             VStack(spacing: 0) {
-                Button { feeding = true } label: {
+                Button(action: showMeals) {
                     HStack {
-                        Label("Feeding", systemImage: "fork.knife")
+                        Label("Meals", systemImage: "fork.knife")
                         Spacer()
+                        if let last = reminders.mealEntries.first {
+                            let today = Calendar.current.isDateInToday(last.fedAt)
+                            Text("Last fed \(last.fedAt.formatted(date: today ? .omitted : .abbreviated, time: .shortened))")
+                        } else { Text("Log meal") }
                         if let menu = reminders.menu {
-                            Text("\(menu.minutes.count) per day · \(Int(menu.totalKcal.rounded())) kcal")
                             Image(systemName: menu.enabled ? "bell.fill" : "bell.slash")
-                        } else { Text("Set up meals") }
+                        }
                         Image(systemName: "chevron.right")
                     }
                     .font(.subheadline.weight(.semibold))
@@ -62,7 +65,6 @@ struct UpcomingView: View {
                     .accessibilityLabel("Dose reminders")
                 }
             }
-            .sheet(isPresented: $feeding) { NavigationStack { FeedingEditor() } }
             .sheet(isPresented: $adding) { AddMedication().environmentObject(store) }
             .sheet(isPresented: $showingAlerts) { ReminderSettings() }
         }
@@ -97,7 +99,7 @@ private struct ReminderSettings: View {
                 }
                 Section {
                     Label("Review a dose or snooze for 25 minutes from a notification.", systemImage: "clock")
-                    Label("Pet and medication names stay off the lock screen.", systemImage: "lock")
+                    Label("Dose alerts hide medication names. Meal alerts show the pet, time and planned portion.", systemImage: "bell")
                 }
                 if let message = reminders.errorMessage {
                     Section {

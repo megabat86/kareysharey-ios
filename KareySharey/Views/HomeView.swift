@@ -4,6 +4,8 @@ import SwiftUI
 struct HomeView: View {
     let showUpcoming: () -> Void
     let showRecords: () -> Void
+    let showMeals: () -> Void
+    @ObservedObject private var reminders = DoseReminders.shared
     @State private var recentExpanded = false
     @State private var photoRefresh = 0
     @EnvironmentObject private var store: DoseStore
@@ -66,6 +68,24 @@ struct HomeView: View {
                     } else {
                         Button("Open Upcoming", action: showUpcoming)
                     }
+                    Button(action: showMeals) {
+                        Card {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Label("Meals", systemImage: "fork.knife").font(.headline)
+                                    if let last = reminders.mealEntries.first {
+                                        let today = Calendar.current.isDateInToday(last.fedAt)
+                                        Text("Last fed \(last.fedAt.formatted(date: today ? .omitted : .abbreviated, time: .shortened))")
+                                            .font(.subheadline).foregroundStyle(Theme.sub)
+                                    } else {
+                                        Text("Log a meal or set reminders").font(.subheadline).foregroundStyle(Theme.sub)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                            }
+                        }
+                    }.buttonStyle(.plain)
                     Button(action: showRecords) {
                         Card {
                             HStack {

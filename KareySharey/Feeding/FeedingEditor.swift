@@ -15,7 +15,7 @@ struct FeedingEditor: View {
                 guard screen == session.screenID, session.reminderPet == pet, !session.locked else {
                     return "The open pet changed. Reopen feeding reminders."
                 }
-                return await reminders.saveMeal(draft, pet: pet)
+                return await reminders.saveMeal(draft, pet: pet, petName: session.petName)
             }
             .id(screen)
         }
@@ -43,7 +43,7 @@ struct MealSnoozes: View {
         if let plan = reminders.mealPlan, plan.pet == session.reminderPet, plan.menu == draft {
             Section {
                 ForEach(plan.slots, id: \.requestID) { slot in
-                    if let time = slot.occurrence(on: Date()), time <= Date() {
+                    if let time = slot.occurrence(on: Date()), time <= Date(), plan.completed?.contains(time) != true {
                         if let later = slot.later, Calendar.current.isDate(later.occurrence, inSameDayAs: time) {
                             LabeledContent(time.formatted(date: .omitted, time: .shortened),
                                 value: later.fire > Date() ? "Snoozed until \(later.fire.formatted(date: .omitted, time: .shortened))" : "Snooze used")

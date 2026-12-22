@@ -11,15 +11,20 @@ struct RootView: View {
     @State private var undoError: String?
     @State private var groupReview: DoseBatch?
     @State private var calculator: PetCalculator?
-    @State private var showingMeal = false
+    private struct MealRoute: Identifiable {
+        let id = UUID()
+        let pet: ReminderPet
+        let scheduled: Date?
+    }
+    @State private var meal: MealRoute?
     @State private var switching = false
     @State private var switchError: String?
 
     var body: some View {
         TabView(selection: $tab) {
-            HomeView(showUpcoming: { tab = 1 }, showRecords: { tab = 2 })
+            HomeView(showUpcoming: { tab = 1 }, showRecords: { tab = 2 }, showMeals: showMeals)
                 .tabItem { Label("Home", systemImage: "house") }.tag(0)
-            UpcomingView()
+            UpcomingView(showMeals: showMeals)
                 .tabItem { Label("Upcoming", systemImage: "clock") }.tag(1)
             NativeRecordsView()
                 .tabItem { Label("Records", systemImage: "folder") }.tag(2)
@@ -58,7 +63,9 @@ struct RootView: View {
             }
             return .handled
         })
-        .sheet(isPresented: $showingMeal, onDismiss: openReminder) { NavigationStack { FeedingEditor() } }
+        .sheet(item: $meal, onDismiss: openReminder) { route in
+            NavigationStack { MealLogView(pet: route.pet, scheduled: route.scheduled) }
+        }
         .sheet(item: $calculator, onDismiss: openReminder) { tool in
             NavigationStack { CalculatorPage(tool: tool) }
         }
@@ -72,7 +79,9 @@ struct RootView: View {
         .environmentObject(emergency)
         .task(id: phase) {
             guard phase == .active else { return }
+            openReminder()
             Task { await session.refreshPets() }
+            Task { await reminders.refreshMealAlerts() }
             await doses.start(session)
             guard !Task.isCancelled else { return }
             openReminder()
@@ -115,13 +124,18 @@ struct RootView: View {
         .padding().background(Theme.card)
     }
 
+    private func showMeals() {
+        guard let pet = session.reminderPet, !session.locked else { return }
+        meal = MealRoute(pet: pet, scheduled: nil)
+    }
+
     private func openReminder() {
-        guard phase == .active, !showingMeal, calculator == nil, doses.selection == nil, groupReview == nil,
+        guard phase == .active, meal == nil, calculator == nil, doses.selection == nil, groupReview == nil,
               let target = reminders.review, !session.locked, session.reminderPet == target.pet,
               reminders.isCurrent(target.requestID) else { return }
         if target.kind == .meal {
+            meal = MealRoute(pet: target.pet, scheduled: reminders.reviewMealDate)
             reminders.consumeReview()
-            showingMeal = true
             return
         }
         guard case .medication(let id) = target.kind, let snapshot = doses.snapshot,

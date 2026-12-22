@@ -20,10 +20,40 @@ enum MenuChecks {
         menu.snoozeMinutes = 80
         let restored = try JSONDecoder().decode(FeedingMenu.self, from: JSONEncoder().encode(menu))
         precondition(menu == restored)
+        precondition(!restored.isSimple && restored.plannedKcal == 217.5 && restored.plannedGrams == nil)
+        let cup = FeedingFood(name: "Cup", amount: 1.5, unit: "cups", kcal: 160, gramsPerCup: 80)
+        let weighed = FeedingMenu(targetKcal: 900, foods: [dry, cup], extrasKcal: 20)
+        precondition(weighed.plannedGrams == 150 && weighed.plannedKcal == 440)
         let portions = menu.portions
         menu.targetKcal = 1100
         precondition(menu.portions == portions && menu.totalKcal == 900)
         print("Passed one through four meals, extras, custom units, target independence and persistence")
+
+        typealias Portion = FeedingMenu.SimplePortion
+        for portion in [Portion(), Portion(grams: 52.5), Portion(kcal: 190), Portion(grams: 52.5, kcal: 190)] {
+            var basic = FeedingMenu(simple: portion)
+            basic.enabled = true
+            basic.minutes = [480, 720, 960, 1200]
+            precondition(basic.isValid && basic.isSimple && basic.portions.isEmpty)
+            precondition(basic.plannedGrams == portion.grams && basic.plannedKcal == portion.kcal)
+            if let kcal = portion.kcal { precondition(basic.totalKcal == 4 * kcal) }
+            let restoredBasic = try JSONDecoder().decode(FeedingMenu.self, from: JSONEncoder().encode(basic))
+            precondition(restoredBasic == basic)
+            let weight = portion.grams.map(FeedingFoodDraft.display) ?? ""
+            let calories = portion.kcal.map(FeedingFoodDraft.display) ?? ""
+            precondition(Portion.draft(grams: weight, calories: calories) == portion)
+            basic.minutes = [480, 480]
+            precondition(!basic.isValid)
+        }
+        precondition(Portion.draft(grams: "invalid", calories: "75") == nil)
+        precondition(Portion.draft(grams: "12", calories: "1.2.3") == nil)
+        precondition(!FeedingMenu(foods: [dry], simple: Portion()).isValid)
+        for bad in [0, -1, 1_000_001, Double.infinity, .nan] {
+            precondition(!FeedingMenu(simple: Portion(grams: bad)).isValid)
+            precondition(!FeedingMenu(simple: Portion(kcal: bad)).isValid)
+        }
+        precondition(!FeedingMenu(simple: Portion(kcal: 5_001)).isValid)
+        print("Passed optional per-meal grams and calories, schedule only, daily limits and legacy plans")
 
         for times in [[], [480, 480], [-1], [1440], [100, 99], [1, 2, 3, 4, 5]] {
             var invalid = menu

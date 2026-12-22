@@ -328,7 +328,7 @@ struct SecurityView: View {
                 session.afterDeletion(token: next.token, slug: next.slug, petName: nextName(next.slug))
                 closeSheet()
             } else {
-                session.forget()
+                session.afterAccountDeletion()
             }
         }
     }

@@ -56,7 +56,7 @@ final class Session: ObservableObject {
         Keychain.set(token, for: "token")
         Keychain.set(slug, for: "slug")
         guard Keychain.get("token") == token, Keychain.get("slug") == slug else { clear(); return }
-        DoseReminders.shared.select(pet, deletingPrevious: deleted)
+        DoseReminders.shared.select(pet, deletingPrevious: deleted, petName: self.petName)
         UserDefaults.standard.set(self.petName, forKey: "ks.petName")
         Task { await refreshPets() }
     }
@@ -134,6 +134,15 @@ final class Session: ObservableObject {
 
     /// The account, or the sign-in, is gone on the server: forget it here and show sign-in.
     func forget() {
+        clear()
+    }
+
+    /// Only after the server confirms deletion. Expired credentials and ordinary
+    /// sign-out pause alerts without removing the local feeding history.
+    func afterAccountDeletion() {
+        var ids = Set(pets.compactMap(\.petID))
+        if let id = reminderPet?.id { ids.insert(id) }
+        DoseReminders.shared.eraseMeals(for: ids)
         clear()
     }
 

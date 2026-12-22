@@ -121,6 +121,23 @@ struct IsolationChecks {
         precondition(scheduled == survivors && session.pets == [API.first])
         await session.signOut()
         precondition(!session.signedIn && scheduled.isEmpty && Keychain.values.isEmpty)
-        print("Session, dose journal, undo and reminder isolation checks passed")
+        // An expired session must not be mistaken for a deleted account.
+        let sample = FeedingMenu(simple: .init(grams: nil, kcal: 100))
+        session.adopt(token: "one.plan", slug: API.first.slug, petName: API.first.name)
+        let owner = session.reminderPet!
+        let entry = MealEntry(scheduled: nil, fedAt: Date(), grams: 15, kcal: nil, note: "")
+        let issue = await alerts.saveMeal(sample, pet: owner)
+        precondition(issue == nil && alerts.logMeal(entry, replacing: nil, pet: owner) == nil)
+        session.forget()
+        precondition(alerts.menu == nil && alerts.mealEntries.isEmpty)
+        session.adopt(token: "one.again", slug: API.first.slug, petName: API.first.name)
+        precondition(alerts.menu == sample && alerts.mealEntries == [entry])
+        await session.signOut()
+        session.adopt(token: "one.back", slug: API.first.slug, petName: API.first.name)
+        precondition(alerts.menu == sample && alerts.mealEntries == [entry])
+        session.afterAccountDeletion()
+        session.adopt(token: "one.new", slug: API.first.slug, petName: API.first.name)
+        precondition(alerts.menu == nil && alerts.mealEntries.isEmpty)
+        print("Session, dose journal, meal retention, account deletion, undo and reminder isolation checks passed")
     }
 }

@@ -10,6 +10,10 @@ struct FeedingSetupView: View {
     @State private var enabled: Bool
     @State private var minutes: [Int]
     @State private var snooze: String
+    private let hadFoods: Bool
+    @State private var perMeal: Bool
+    @State private var grams: String
+    @State private var calories: String
     @State private var target: String
     @State private var extras: String
     @State private var foods: [FeedingFoodDraft]
@@ -22,62 +26,78 @@ struct FeedingSetupView: View {
         _enabled = State(initialValue: initial.enabled)
         _minutes = State(initialValue: initial.minutes)
         _snooze = State(initialValue: String(initial.snoozeMinutes))
+        hadFoods = !initial.foods.isEmpty
+        _perMeal = State(initialValue: initial.isSimple || initial.foods.isEmpty)
+        _grams = State(initialValue: initial.simple?.grams.map(FeedingFoodDraft.display) ?? "")
+        _calories = State(initialValue: initial.simple?.kcal.map(FeedingFoodDraft.display) ?? "")
         _target = State(initialValue: initial.targetKcal > 0 ? FeedingFoodDraft.display(initial.targetKcal) : "")
         _extras = State(initialValue: initial.extrasKcal > 0 ? FeedingFoodDraft.display(initial.extrasKcal) : "")
         _foods = State(initialValue: initial.foods.isEmpty ? [FeedingFoodDraft()] :
                        initial.foods.map { FeedingFoodDraft($0) })
     }
 
+    private var simplePortion: FeedingMenu.SimplePortion? {
+        guard let portion = FeedingMenu.SimplePortion.draft(grams: grams, calories: calories),
+              portion.isValid(meals: minutes.count) else { return nil }
+        return portion
+    }
+
     private var menu: FeedingMenu? {
-        guard let targetKcal = FeedingFoodDraft.number(target),
-              let extrasKcal = extras.isEmpty ? 0 : FeedingFoodDraft.number(extras),
-              let interval = Int(snooze) else { return nil }
-        var plan = FeedingMenu(targetKcal: targetKcal, foods: foods.compactMap(\.food), extrasKcal: extrasKcal)
+        guard let interval = Int(snooze) else { return nil }
+        var plan: FeedingMenu
+        if perMeal {
+            guard let simplePortion else { return nil }
+            plan = FeedingMenu(simple: simplePortion)
+        } else {
+            guard let targetKcal = FeedingFoodDraft.number(target),
+                  let extrasKcal = extras.isEmpty ? 0 : FeedingFoodDraft.number(extras) else { return nil }
+            plan = FeedingMenu(targetKcal: targetKcal, foods: foods.compactMap(\.food), extrasKcal: extrasKcal)
+            guard plan.foods.count == foods.count else { return nil }
+        }
         plan.minutes = minutes.sorted()
         plan.enabled = enabled
         plan.snoozeMinutes = interval
-        return plan.foods.count == foods.count && plan.isValid ? plan : nil
+        return plan.isValid ? plan : nil
     }
 
     var body: some View {
         Form {
-            if let menu {
-                portions(menu)
-                if menu.enabled { MealSnoozes(draft: menu) }
-            }
             schedule
             Section {
-                numberField("Target, kcal/day", text: $target)
-                NavigationLink {
-                    EnergyGuideView { target = FeedingFoodDraft.display($0) }
-                } label: {
-                    Label("Estimate daily calories", systemImage: "function")
+                Picker("Portions", selection: $perMeal) {
+                    Text("Per meal").tag(true)
+                    Text("Daily foods").tag(false)
                 }
-                numberField("Extras, kcal/day", text: $extras, placeholder: "0")
+                .pickerStyle(.segmented)
+                if perMeal {
+                    numberField("Grams", text: $grams, placeholder: "Optional")
+                    numberField("Calories (kcal)", text: $calories, placeholder: "Optional")
+                    if simplePortion == nil {
+                        Text("Use positive numbers and keep daily calories at or below 10,000 kcal.")
+                            .font(.footnote).foregroundStyle(Theme.alert)
+                    }
+                }
             } header: {
-                Text("Daily budget")
+                Text("Portions")
             } footer: {
-                Text("The target includes treats, supplements and other extras. Changing it leaves food portions alone.")
-            }
-            ForEach($foods) { $food in
-                FoodFields(food: $food, removable: foods.count > 1) {
-                    let id = food.id
-                    foods.removeAll { $0.id == id }
+                if perMeal {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Enter grams, calories or both for each meal. Leave both blank for a schedule only.")
+                        if hadFoods {
+                            Text("Saving here replaces the daily food list and calorie budget.").foregroundStyle(Theme.alert)
+                        }
+                    }
                 }
             }
-            if foods.count < 40 {
-                Button { foods.append(FeedingFoodDraft()) } label: {
-                    Label("Add food", systemImage: "plus.circle")
-                }
+            if !perMeal {
+                if let menu { portions(menu) }
+                dailyFoods
             }
-            if menu == nil {
-                Text("Enter a daily target of 50–10,000 kcal, complete each food and choose distinct meal times. Daily totals can be up to 10,000 kcal.")
-                    .font(.footnote).foregroundStyle(Theme.sub)
-            }
+            if let menu, menu.enabled { MealSnoozes(draft: menu) }
         }
         .disabled(saving)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("Feeding")
+        .navigationTitle("Meal plan")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -100,6 +120,38 @@ struct FeedingSetupView: View {
         .alert("Couldn’t save this plan", isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
         )) { Button("OK") { error = nil } } message: { Text(error ?? "") }
+    }
+
+    @ViewBuilder
+    private var dailyFoods: some View {
+        Section {
+            numberField("Target, kcal/day", text: $target)
+            NavigationLink {
+                EnergyGuideView { target = FeedingFoodDraft.display($0) }
+            } label: {
+                Label("Estimate daily calories", systemImage: "function")
+            }
+            numberField("Extras, kcal/day", text: $extras, placeholder: "0")
+        } header: {
+            Text("Daily budget")
+        } footer: {
+            Text("The target includes treats, supplements and other extras. Changing it leaves food portions alone.")
+        }
+        ForEach($foods) { $food in
+            FoodFields(food: $food, removable: foods.count > 1) {
+                let id = food.id
+                foods.removeAll { $0.id == id }
+            }
+        }
+        if foods.count < 40 {
+            Button { foods.append(FeedingFoodDraft()) } label: {
+                Label("Add food", systemImage: "plus.circle")
+            }
+        }
+        if menu == nil {
+            Text("Enter a daily target of 50–10,000 kcal, complete each food and choose distinct meal times. Daily totals can be up to 10,000 kcal.")
+                .font(.footnote).foregroundStyle(Theme.sub)
+        }
     }
 
     private func portions(_ plan: FeedingMenu) -> some View {
@@ -141,14 +193,17 @@ struct FeedingSetupView: View {
             if Set(minutes).count != minutes.count {
                 Text("Choose a different time for each meal.").foregroundStyle(Theme.alert)
             }
-            numberField("Snooze, minutes", text: $snooze, keyboard: .numberPad)
+            numberField("Follow-up, minutes", text: $snooze, keyboard: .numberPad)
             if !(1...1440).contains(Int(snooze) ?? 0) {
                 Text("Enter 1 to 1,440 whole minutes.").foregroundStyle(Theme.alert)
             }
         } header: {
             Label(petName, systemImage: "pawprint.fill")
         } footer: {
-            Text("One alert per meal at local time each day, with one optional snooze. This iPhone keeps your plan. Signing out clears it.")
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Meal alerts show your pet’s name, the scheduled time and any planned amounts. Each unlogged meal gets one follow-up. Snoozing restarts that interval.")
+                Text("Signing out pauses alerts and keeps the plan on this iPhone.")
+            }
         }
     }
 

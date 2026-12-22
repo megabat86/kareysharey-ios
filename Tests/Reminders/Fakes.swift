@@ -36,6 +36,7 @@ final class ReminderNotifications {
     }
     func pending() async -> Set<String> { Set(Self.requests.keys) }
     func delivered() async -> Set<String> { Self.deliveredIDs }
+    func clearDelivered(_ ids: Set<String>) { Self.deliveredIDs.subtract(ids) }
     func remove(_ ids: Set<String>) {
         for id in ids { Self.requests[id] = nil }
         Self.deliveredIDs.subtract(ids)

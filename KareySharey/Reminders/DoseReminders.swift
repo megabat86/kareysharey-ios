@@ -13,6 +13,22 @@ final class DoseReminders: ObservableObject {
     @Published private(set) var review: ReminderTarget?
     @Published private(set) var mealPlan: MealPlan?
     var menu: FeedingMenu? { mealPlan?.menu }
+    @Published private(set) var mealEntries: [MealEntry] = []
+    @Published private(set) var mealHistoryError: String?
+    private(set) var reviewMealDate: Date?
+    private var scheduledMeals: [String: LocalAlert] = [:]
+
+    #if MEAL_TESTS
+    private static let fixtureRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    #endif
+
+    private func history(_ id: String) throws -> MealHistory {
+        #if MEAL_TESTS
+        return try MealHistory(petID: id, root: Self.fixtureRoot)
+        #else
+        return try MealHistory(petID: id)
+        #endif
+    }
 
     private let center = ReminderNotifications()
     private let storageKey = "medication-reminders-v2"
@@ -56,7 +72,14 @@ final class DoseReminders: ObservableObject {
             if migrated.valid(for: pet) { commit(migrated, invalidating: true) }
             if !retryStorage { Keychain.set(nil, for: legacyKey) }
         }
-        publish()
+        // Migrate every v2 family menu before a sign-out can clear the session book.
+        var restored = book
+        for plan in book.meals.values where plan.pet != pet {
+            restoreMenu(plan.pet, in: &restored, name: nil)
+        }
+        restoreMenu(pet, in: &restored, name: UserDefaults.standard.string(forKey: "ks.petName"))
+        commit(restored, invalidating: true)
+        reloadMeals()
     }
 
     func install() {
@@ -66,13 +89,19 @@ final class DoseReminders: ObservableObject {
         Task { await reconcile() }
     }
 
+    func refreshMealAlerts() async {
+        guard let pet = signedInPet, book.active == pet else { return }
+        if mealHistoryError != nil { reloadMeals() }
+        await reconcile()
+    }
+
     private func publish() {
         let plan = book.active.flatMap { book.doses[$0.id] }
         enabled = plan?.automatic ?? false
         let now = Date()
         snoozed = plan?.entries.compactMapValues { $0.snooze.flatMap { $0 > now ? $0 : nil } } ?? [:]
         mealPlan = book.active.flatMap { book.meals[$0.id] }
-        if let review, book.target(for: review.requestID) != review { self.review = nil }
+        if let review, book.target(for: review.requestID) != review { consumeReview() }
     }
 
     private func save(_ next: ReminderBook) -> Bool {
@@ -107,13 +136,16 @@ final class DoseReminders: ObservableObject {
         return !retryStorage
     }
 
-    func select(_ pet: ReminderPet, deletingPrevious: Bool = false) {
+    func select(_ pet: ReminderPet, deletingPrevious: Bool = false, petName: String? = nil) {
         ready = false
         selection = UUID()
         errorMessage = nil
         var next = book
+        if deletingPrevious, let previous = book.active { eraseMeals(for: [previous.id]) }
         next.select(pet, deletingPrevious: deletingPrevious)
+        restoreMenu(pet, in: &next, name: petName)
         commit(next, invalidating: true)
+        reloadMeals()
         Task { await reconcile() }
     }
 
@@ -121,14 +153,31 @@ final class DoseReminders: ObservableObject {
         guard Keychain.get("token") == token, signedInPet == book.active else { return }
         var next = book
         next.retain(pets)
-        if next != book { commit(next, invalidating: true) }
+        // Only the authenticated family reply can restore sibling plans.
+        for ref in pets {
+            guard let id = ref.petID, !id.isEmpty, !ref.slug.isEmpty else { continue }
+            let pet = ReminderPet(id: id, slug: ref.slug)
+            if next.meals[id] == nil {
+                restoreMenu(pet, in: &next, name: ref.name)
+            } else if !ref.name.isEmpty {
+                next.meals[id]?.displayName = ref.name
+            }
+        }
+        if next != book {
+            commit(next, invalidating: true)
+            Task { await reconcile() }
+        }
     }
 
     func reset() {
         ready = false
         selection = UUID()
         errorMessage = nil
-        review = nil
+        consumeReview()
+        mealEntries = []
+        mealHistoryError = nil
+        center.remove(Set(scheduledMeals.keys))
+        scheduledMeals.removeAll()
         commit(ReminderBook(), invalidating: true)
         Keychain.set(nil, for: storageKey)
         Keychain.set(nil, for: legacyKey)
@@ -165,6 +214,7 @@ final class DoseReminders: ObservableObject {
               pet == book.active, pet.matches(snapshot.pet) else { return }
         var next = book
         next.doses[pet.id, default: ReminderPlan()].update(from: snapshot, excluding: excluding)
+        if !snapshot.pet.name.isEmpty { next.meals[pet.id]?.displayName = snapshot.pet.name }
         ready = true
         commit(next, invalidating: true)
         await reconcile()
@@ -188,8 +238,73 @@ final class DoseReminders: ObservableObject {
         if commit(next) { await reconcile() }
     }
 
-    func saveMeal(_ menu: FeedingMenu, pet: ReminderPet) async -> String? {
-        guard menu.isValid else { return "Check the foods, calories and meal times." }
+    /// The session book is disposable. The per-pet files survive sign-out.
+    private func restoreMenu(_ pet: ReminderPet, in next: inout ReminderBook, name: String?) {
+        do {
+            let file = try history(pet.id)
+            let saved = try file.loadMenu()
+            let prior = next.meals[pet.id]
+            guard let menu = saved ?? prior?.menu else { return }
+            if saved == nil { try file.saveMenu(menu) }
+            var plan = MealPlan(pet: pet, menu: menu, previous: prior)
+            if let name, !name.isEmpty { plan.displayName = name }
+            if let entries = try? file.load() { plan.updateCompletions(entries) }
+            next.meals[pet.id] = plan
+        } catch {
+            errorMessage = "Couldn’t restore the saved meal plan on this iPhone."
+        }
+    }
+
+    func eraseMeals(for ids: Set<String>) {
+        for id in ids {
+            do { try history(id).removeAll() }
+            catch { errorMessage = "Couldn’t remove all local meal data." }
+        }
+    }
+
+    func reloadMeals() {
+        mealEntries = []
+        mealHistoryError = nil
+        guard let pet = book.active, pet == signedInPet else { return }
+        do { mealEntries = try history(pet.id).load() }
+        catch { mealHistoryError = "Couldn’t read saved meals. Unlock this iPhone and try again." }
+    }
+
+    func logMeal(_ entry: MealEntry, replacing old: MealEntry?, pet: ReminderPet) -> String? {
+        changeMeals(pet) { try $0.save(entry, replacing: old) }
+    }
+
+    func deleteMeal(_ entry: MealEntry, pet: ReminderPet) -> String? {
+        changeMeals(pet) { try $0.delete(entry) }
+    }
+
+    private func changeMeals(_ pet: ReminderPet, write: (MealHistory) throws -> [MealEntry]) -> String? {
+        guard pet == book.active, signedInPet == pet else { return "Reopen Meals for the current pet." }
+        do {
+            // Do not silence anything until the log is on disk.
+            let entries = try write(history(pet.id))
+            mealEntries = entries
+            mealHistoryError = nil
+            guard var plan = book.meals[pet.id] else { return nil }
+            plan.updateCompletions(entries)
+            for slot in plan.slots {
+                for due in plan.completed ?? [] where slot.occurrence(on: due) == due {
+                    center.remove([slot.datedID(due), slot.datedID(due, primary: true)])
+                    if Calendar.current.isDateInToday(due) {
+                        center.clearDelivered([slot.requestID])
+                    }
+                }
+            }
+            var next = book
+            next.meals[pet.id] = plan
+            commit(next, invalidating: true)
+            Task { await reconcile() }
+            return nil
+        } catch { return error.localizedDescription }
+    }
+
+    func saveMeal(_ menu: FeedingMenu, pet: ReminderPet, petName: String? = nil) async -> String? {
+        guard menu.isValid else { return "Check the portions and meal times." }
         let changed = "The open pet changed. Reopen feeding reminders."
         guard pet == book.active, signedInPet == pet else { return changed }
         errorMessage = nil
@@ -199,8 +314,19 @@ final class DoseReminders: ObservableObject {
             guard context == selection, signedInPet == pet else { return changed }
         }
         var next = book
-        next.meals[pet.id] = MealPlan(pet: pet, menu: menu, previous: book.meals[pet.id])
-        guard commit(next) else { return errorMessage }
+        var plan = MealPlan(pet: pet, menu: menu, previous: book.meals[pet.id])
+        if let petName, !petName.isEmpty { plan.displayName = petName }
+        plan.updateCompletions(mealEntries)
+        next.meals[pet.id] = plan
+        do {
+            let file = try history(pet.id)
+            let previous = try file.loadMenu()
+            try file.saveMenu(menu)
+            guard commit(next) else {
+                try file.saveMenu(previous)
+                return errorMessage
+            }
+        } catch { return "Couldn’t save this meal plan on this iPhone." }
         await reconcile()
         return errorMessage
     }
@@ -253,8 +379,12 @@ final class DoseReminders: ObservableObject {
     private func snoozeMeal(_ target: ReminderTarget, delivered: Date) async {
         let key = target.pet.id
         guard await permission(prompt: false), isCurrent(target.requestID),
-              var meal = book.meals[key], let i = meal.slots.firstIndex(where: { $0.requestID == target.requestID }),
+              var meal = book.meals[key], let match = meal.match(target.requestID, delivered: delivered),
+              let i = meal.slots.firstIndex(where: { $0.requestID == match.slot.requestID }),
+              target.requestID == match.slot.requestID || target.requestID == match.slot.datedID(match.due, primary: true),
               delivered <= Date(), Date().timeIntervalSince(delivered) < 86400 else { return }
+        let due = match.due
+        guard meal.completed?.contains(due) != true else { return }
         let old = meal.slots[i].later
         if let old, old.occurrence >= delivered || Calendar.current.isDate(old.occurrence, inSameDayAs: delivered) { return }
         errorMessage = nil
@@ -264,7 +394,10 @@ final class DoseReminders: ObservableObject {
         var next = book
         next.meals[key] = meal
         guard commit(next) else { return }
-        if await addSnooze(LocalAlert(id: later.requestID, time: .once(later.fire))) { return }
+        // A manual snooze replaces this occurrence's automatic follow-up.
+        center.remove([meal.slots[i].datedID(due)])
+        let notice = meal.notice(minute: meal.slots[i].minute, followUp: true)
+        if await addSnooze(LocalAlert(id: later.requestID, time: .once(later.fire), notice: notice)) { return }
         if let index = book.meals[key]?.slots.firstIndex(where: { $0.later == later }) {
             var rollback = book
             rollback.meals[key]?.slots[index].later = old
@@ -273,15 +406,29 @@ final class DoseReminders: ObservableObject {
         }
     }
 
-    func consumeReview() { review = nil }
+    func consumeReview() {
+        review = nil
+        reviewMealDate = nil
+    }
 
     func isCurrent(_ id: String) -> Bool {
-        signedInPet == book.active && book.target(for: id) != nil
+        guard signedInPet == book.active, let target = book.target(for: id) else { return false }
+        if target.kind == .meal, id.contains(".after.") || id.contains(".at.") {
+            guard let plan = book.meals[target.pet.id], let match = plan.match(id, delivered: Date()),
+                  plan.completed?.contains(match.due) != true else { return false }
+            if id.contains(".after."), let later = match.slot.later,
+               Calendar.current.isDate(later.occurrence, inSameDayAs: match.due) { return false }
+        }
+        return true
     }
 
     func handle(requestID: String, delivered: Date, snooze: Bool) async {
         guard isCurrent(requestID), let target = book.target(for: requestID) else { return }
-        guard snooze else { review = target; return }
+        if !snooze {
+            reviewMealDate = book.meals[target.pet.id]?.match(requestID, delivered: delivered)?.due
+            review = target
+            return
+        }
         switch target.kind {
         case .medication(let id):
             guard let entry = book.doses[target.pet.id]?.entries[id] else { return }
@@ -301,9 +448,12 @@ final class DoseReminders: ObservableObject {
             let pending = await center.pending()
             let delivered = await center.delivered()
             guard revision == start else { continue }
-            let live = book.ids
-            center.remove(pending.union(delivered).filter(LocalAlert.owned).subtracting(live))
             let alerts = book.schedule(now: Date())
+            let live = Set(alerts.map(\.id))
+            let expired = pending.filter(LocalAlert.owned).subtracting(live)
+            let orphaned = delivered.filter { LocalAlert.owned($0) && book.target(for: $0) == nil }
+            center.remove(expired.union(orphaned))
+            scheduledMeals = scheduledMeals.filter { live.contains($0.key) }
             if alerts.isEmpty { return }
             let allowed = await permission(prompt: false)
             guard revision == start else { continue }
@@ -317,11 +467,17 @@ final class DoseReminders: ObservableObject {
             let deferred = alerts.dropFirst(selected.count)
             if !deferred.isEmpty {
                 center.remove(Set(deferred.map(\.id)).intersection(pending))
-                errorMessage = capacityError
-            } else if errorMessage == capacityError {
-                errorMessage = nil
             }
-            for alert in selected where !pending.contains(alert.id) {
+            // Distant follow-ups are a rolling buffer. A missing primary or imminent
+            // follow-up is a real capacity problem and should be surfaced.
+            let insufficient = deferred.contains { alert in
+                guard alert.id.contains(".after."), case let .once(fire) = alert.time else { return true }
+                return fire.timeIntervalSinceNow < 86400
+            }
+            if insufficient { errorMessage = capacityError }
+            else if errorMessage == capacityError { errorMessage = nil }
+            for alert in selected where !pending.contains(alert.id) ||
+                (alert.isMeal && scheduledMeals[alert.id] != alert) {
                 guard revision == start else { break }
                 _ = await add(alert)
             }
@@ -335,9 +491,18 @@ final class DoseReminders: ObservableObject {
         let pending = await center.pending()
         guard isCurrent(alert.id) else { return false }
         if pending.contains(alert.id) { return true }
-        guard pending.count < 64 else {
-            errorMessage = capacityError
-            return false
+        if pending.count >= 64 {
+            // Make room for an explicit action before a distant automatic follow-up.
+            guard let last = scheduledMeals.values.filter({ $0.id.contains(".after.") && pending.contains($0.id) })
+                .max(by: { lhs, rhs in
+                    guard case .once(let a) = lhs.time, case .once(let b) = rhs.time else { return false }
+                    return a < b
+                }) else {
+                errorMessage = capacityError
+                return false
+            }
+            center.remove([last.id])
+            scheduledMeals[last.id] = nil
         }
         return await add(alert)
     }
@@ -346,6 +511,7 @@ final class DoseReminders: ObservableObject {
         guard isCurrent(alert.id) else { return false }
         do {
             try await center.add(alert)
+            if alert.isMeal { scheduledMeals[alert.id] = alert }
             guard isCurrent(alert.id) else {
                 center.remove([alert.id])
                 return false

@@ -8,7 +8,7 @@ trap 'rm -rf "$work"' EXIT
 sed '/^import UserNotifications$/d' KareySharey/Reminders/ReminderNotifications.swift > "$work/Adapter.swift"
 sed '/^enum API {/,$d' KareySharey/Account/API.swift > "$work/Replies.swift"
 sed '/^@MainActor$/,$d' Tests/Reminders/Fakes.swift > "$work/Storage.swift"
-swiftc -swift-version 5 "$work"/*.swift KareySharey/Service/Models.swift \
+swiftc -swift-version 5 -D MEAL_TESTS KareySharey/Feeding/MealHistory.swift "$work"/*.swift KareySharey/Service/Models.swift \
     KareySharey/Feeding/FeedingMenu.swift KareySharey/Reminders/ReminderPlan.swift \
     KareySharey/Reminders/ReminderBook.swift KareySharey/Reminders/DoseReminders.swift \
     Tests/Notifications/*.swift -o "$work/checks"

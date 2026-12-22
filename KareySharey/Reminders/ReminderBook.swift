@@ -29,6 +29,22 @@ struct MealPlan: Codable, Equatable {
         let minute: Int
         let requestID: String
         var later: Later?
+        var startsAt: Date?
+
+        /// A dated request carries the original occurrence across midnight.
+        func datedID(_ due: Date, primary: Bool = false) -> String {
+            requestID + (primary ? ".at." : ".after.") + String(Int(due.timeIntervalSince1970))
+        }
+
+        func scheduled(for id: String, delivered: Date) -> Date? {
+            if id == requestID { return occurrence(on: delivered) }
+            if let later, later.requestID == id { return occurrence(on: later.occurrence) }
+            guard id.hasPrefix(requestID + "."), let tail = id.split(separator: ".").last,
+                  let stamp = Int(tail), (0...32_503_680_000).contains(stamp) else { return nil }
+            let due = Date(timeIntervalSince1970: Double(stamp))
+            guard id == datedID(due) || id == datedID(due, primary: true) else { return nil }
+            return due
+        }
 
         func occurrence(on day: Date, calendar: Calendar = .current) -> Date? {
             guard let date = calendar.date(bySettingHour: minute / 60, minute: minute % 60,
@@ -47,18 +63,77 @@ struct MealPlan: Codable, Equatable {
     let pet: ReminderPet
     let menu: FeedingMenu
     var slots: [Slot]
+    var displayName: String?
+    // Keep just the scheduling data needed to suppress a reminder and show the last meal.
+    var completed: Set<Date>?
+    var lastFed: Date?
+
+    mutating func updateCompletions(_ entries: [MealEntry], now: Date = Date()) {
+        let recent = Set(entries.compactMap(\.scheduled).filter { $0 > now.addingTimeInterval(-48 * 3600) })
+        completed = recent.isEmpty ? nil : recent
+        lastFed = entries.map(\.fedAt).max()
+        for i in slots.indices {
+            if let later = slots[i].later, let due = slots[i].occurrence(on: later.occurrence),
+               recent.contains(due) { slots[i].later = nil }
+        }
+    }
+
+    func match(_ request: String, delivered: Date) -> (slot: Slot, due: Date)? {
+        for slot in slots {
+            if let due = slot.scheduled(for: request, delivered: delivered) {
+                return (slot, due)
+            }
+        }
+        return nil
+    }
+
+    func notice(minute: Int, followUp: Bool) -> MealNotice {
+        let clock = Date(timeIntervalSinceReferenceDate: TimeInterval(minute * 60))
+        let formatter = DateFormatter()
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.timeStyle = .short
+        let time = formatter.string(from: clock)
+        let name = displayName.flatMap { $0.isEmpty ? nil : $0 } ?? "Your pet"
+        let title = followUp ? "\(name)’s \(time) meal is unlogged" : "\(name) needs to be fed at \(time)"
+        var amounts: [String] = []
+        func number(_ value: Double) -> String {
+            value.formatted(.number.precision(.significantDigits(1...5)))
+        }
+        if let grams = menu.plannedGrams {
+            amounts.append("\(number(grams)) g")
+        } else {
+            for portion in menu.portions {
+                amounts.append("\(number(portion.amount)) \(portion.unit) \(portion.name)")
+            }
+        }
+        if let kcal = menu.plannedKcal { amounts.append("\(number(kcal)) kcal") }
+        var body = amounts.isEmpty ? "Tap to log the meal." : amounts.joined(separator: " · ") + " • Tap to log."
+        if let lastFed {
+            let stamp = lastFed.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+            body += "\nLast fed \(stamp)."
+        }
+        return MealNotice(title: title, body: body, followUp: followUp)
+    }
 
     init(pet: ReminderPet, menu: FeedingMenu, previous: MealPlan? = nil) {
         self.pet = pet
         self.menu = menu
-        let prior = previous?.pet == pet ? previous?.slots ?? [] : []
+        let saved = previous?.pet == pet ? previous : nil
+        self.displayName = saved?.displayName
+        self.completed = saved?.completed
+        self.lastFed = saved?.lastFed
+        let prior = saved?.slots ?? []
         slots = menu.enabled ? menu.minutes.map { minute in
-            prior.first { $0.minute == minute } ?? Slot(minute: minute, requestID: Self.prefix + UUID().uuidString)
+            prior.first { $0.minute == minute } ?? Slot(minute: minute, requestID: Self.prefix + UUID().uuidString, startsAt: Date())
         } : []
     }
 }
 
-/// Only opaque request IDs leave this object for Notification Center.
+struct MealNotice: Equatable {
+    let title: String
+    let body: String
+    let followUp: Bool
+}
 struct ReminderTarget: Equatable {
     enum Kind: Equatable {
         case medication(String)
@@ -76,6 +151,7 @@ struct LocalAlert: Equatable {
     }
     let id: String
     let time: Time
+    var notice: MealNotice?
     var isMeal: Bool { id.hasPrefix(MealPlan.prefix) }
 
     static func owned(_ id: String) -> Bool {
@@ -113,9 +189,7 @@ struct ReminderBook: Codable, Equatable {
                 return ReminderTarget(pet: plan.pet, kind: .medication(id), requestID: request)
             }
         }
-        for meal in meals.values where meal.slots.contains(where: {
-            $0.requestID == request || $0.later?.requestID == request
-        }) {
+        for meal in meals.values where meal.match(request, delivered: Date()) != nil {
             return ReminderTarget(pet: meal.pet, kind: .meal, requestID: request)
         }
         return nil
@@ -128,15 +202,43 @@ struct ReminderBook: Codable, Equatable {
             return lhs.fire < rhs.fire
         }
         var alerts = entries.map { LocalAlert(id: $0.requestID, time: .once($0.fire)) }
+        var dated: [(Date, LocalAlert)] = []
+        let calendar = Calendar.current
         for key in meals.keys.sorted() {
             guard let meal = meals[key] else { continue }
             for slot in meal.slots {
+                let primary = meal.notice(minute: slot.minute, followUp: false)
+                let followUp = meal.notice(minute: slot.minute, followUp: true)
                 if let later = slot.later, later.fire > now {
-                    alerts.append(LocalAlert(id: later.requestID, time: .once(later.fire)))
+                    alerts.append(LocalAlert(id: later.requestID, time: .once(later.fire), notice: followUp))
                 }
-                alerts.append(LocalAlert(id: slot.requestID, time: .daily(slot.minute)))
+                // iOS cannot skip just today's occurrence of a repeating alert.
+                // If fed early, bridge the gap with dated primaries until the next refresh.
+                let early = slot.occurrence(on: now).map {
+                    $0 > now && meal.completed?.contains($0) == true
+                } ?? false
+                if !early {
+                    alerts.append(LocalAlert(id: slot.requestID, time: .daily(slot.minute), notice: primary))
+                }
+                // Pre-schedule one follow-up so ignoring or clearing a banner also works
+                // with the app suspended. Replenish on opening, syncing or logging.
+                for offset in -1...7 {
+                    guard let day = calendar.date(byAdding: .day, value: offset, to: now),
+                          let due = slot.occurrence(on: day), meal.completed?.contains(due) != true,
+                          due >= (slot.startsAt ?? .distantPast) else { continue }
+                    if early && due > now {
+                        dated.append((due, LocalAlert(id: slot.datedID(due, primary: true),
+                                                      time: .once(due), notice: primary)))
+                    }
+                    let fire = due.addingTimeInterval(Double(meal.menu.snoozeMinutes * 60))
+                    guard fire > now, slot.later.map({ calendar.isDate($0.occurrence, inSameDayAs: due) }) != true
+                        else { continue }
+                    dated.append((fire, LocalAlert(id: slot.datedID(due), time: .once(fire), notice: followUp)))
+                }
             }
         }
+        dated.sort { $0.0 == $1.0 ? $0.1.id < $1.1.id : $0.0 < $1.0 }
+        alerts.append(contentsOf: dated.map { $0.1 })
         return alerts
     }
 

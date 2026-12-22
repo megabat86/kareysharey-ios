@@ -19,7 +19,8 @@ check family -D FAMILY_TESTS "$app"/Service/*.swift "$app"/Account/API.swift \
 check menu "$app"/Feeding/FeedingMenu.swift Tests/Feeding/MenuChecks.swift
 check energy "$app"/Feeding/FeedingEnergy.swift Tests/Feeding/EnergyChecks.swift
 check planner "$app"/Feeding/FeedingMenu.swift "$app"/Feeding/PlannerImport.swift Tests/Calculators/PlannerChecks.swift
-check reminders "$app"/Service/*.swift "$app"/Account/API.swift "$app"/Feeding/FeedingMenu.swift \
+check history "$app"/Feeding/FeedingMenu.swift "$app"/Feeding/MealHistory.swift Tests/Feeding/MealHistoryChecks.swift
+check reminders -D MEAL_TESTS "$app"/Feeding/MealHistory.swift "$app"/Service/*.swift "$app"/Account/API.swift "$app"/Feeding/FeedingMenu.swift \
     "$app"/Reminders/ReminderBook.swift "$app"/Reminders/ReminderPlan.swift \
     "$app"/Reminders/DoseReminders.swift Tests/Reminders/*.swift
 sh Tests/Isolation/check.sh

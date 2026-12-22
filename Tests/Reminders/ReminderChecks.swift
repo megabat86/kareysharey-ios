@@ -10,7 +10,10 @@ struct ReminderChecks {
     static let savedKey = "medication-reminders-v2"
     static let oldKey = "medication-reminders-v1"
     static let unrelated = "other.category"
-    static var requests: Set<String> { Set(Center.requests.keys).subtracting([unrelated]) }
+    // Keep primary/snooze counts independent of the rolling window of dated requests.
+    static var requests: Set<String> {
+        Set(Center.requests.keys.filter { $0 != unrelated && !$0.contains(".after.") && !$0.contains(".at.") })
+    }
 
     static func identity(_ pet: Pet) -> ReminderPet { ReminderPet(id: pet.id, slug: pet.slug) }
     static func token(_ pet: Pet) -> String { pet.id + ".fixture" }
@@ -38,6 +41,103 @@ struct ReminderChecks {
         result.minutes = (1...count).map { $0 * 240 }
         result.enabled = true
         return result
+    }
+
+    static func checkCalendar() {
+        let calendar = Calendar.current
+        let morning = calendar.date(from: DateComponents(year: 2026, month: 1, day: 19, hour: 7))!
+        var food = menu(2)
+        food.minutes = [480, 23 * 60 + 45]
+        var plan = MealPlan(pet: identity(a), menu: food)
+        for i in plan.slots.indices { plan.slots[i].startsAt = morning }
+        let first = plan.slots[0], last = plan.slots[1]
+        let breakfast = first.occurrence(on: morning)!, dinner = last.occurrence(on: morning)!
+        let afterMidnight = dinner.addingTimeInterval(45 * 60)
+        let nextDay = first.occurrence(on: afterMidnight)!
+        var book = ReminderBook()
+        book.meals[a.id] = plan
+        let after = book.schedule(now: afterMidnight.addingTimeInterval(-60))
+        let overnight = after.filter { $0.id == last.datedID(dinner) }
+        precondition(overnight.count == 1 && overnight[0].time == .once(afterMidnight))
+        precondition(plan.match(overnight[0].id, delivered: afterMidnight)?.due == dinner)
+        precondition(plan.match(last.requestID, delivered: dinner)?.due == dinner)
+
+        let entry = MealEntry(scheduled: breakfast, fedAt: morning, grams: nil, kcal: 89, note: "")
+        plan.updateCompletions([entry], now: morning)
+        book.meals[a.id] = plan
+        let early = book.schedule(now: morning)
+        precondition(!early.contains { $0.id == first.requestID || $0.id == first.datedID(breakfast) })
+        precondition(early.contains { $0.id == first.datedID(nextDay, primary: true) && $0.time == .once(nextDay) })
+        precondition(early.contains { $0.id == last.requestID && $0.time == .daily(last.minute) })
+        precondition(after.contains { $0.id == first.requestID })
+        print("Passed overnight follow-up routing and early meal suppression")
+    }
+
+    static func checkMealLog() async throws {
+        let first = Pet(id: "journal-one", name: "Example A", slug: "journal-a")
+        let second = Pet(id: "journal-two", name: "Example B", slug: "journal-b")
+        let pet = identity(first)
+        open(first)
+        // Simulate reopening with two established schedules one minute after the meal.
+        let calendar = Calendar.current
+        let recent = Date().addingTimeInterval(-60)
+        let parts = calendar.dateComponents([.hour, .minute], from: recent)
+        var food = FeedingMenu(simple: .init(grams: 40, kcal: nil))
+        food.minutes = [parts.hour! * 60 + parts.minute!]
+        food.enabled = true
+        var stored = ReminderBook()
+        stored.active = pet
+        for item in [first, second] {
+            var plan = MealPlan(pet: identity(item), menu: food)
+            plan.slots[0].startsAt = recent.addingTimeInterval(-86_400)
+            stored.meals[item.id] = plan
+        }
+        Keychain.set(try JSONEncoder().encode(stored).base64EncodedString(), for: savedKey)
+        let manager = DoseReminders()
+        await manager.sync(snapshot(first), token: token(first), excluding: [])
+        let slot = stored.meals[first.id]!.slots[0]
+        let sibling = stored.meals[second.id]!.slots[0]
+        let due = slot.occurrence(on: recent)!
+        let follow = slot.datedID(due), other = sibling.datedID(due)
+        let fire = due.addingTimeInterval(45 * 60)
+        precondition(Center.requests[follow]?.time == .once(fire) && Center.requests[other]?.time == .once(fire))
+        await manager.handle(requestID: slot.requestID, delivered: recent, snooze: false)
+        precondition(manager.review?.pet == pet && manager.reviewMealDate == due && manager.mealEntries.isEmpty)
+        manager.consumeReview()
+        let entry = MealEntry(scheduled: due, fedAt: recent, grams: 42, kcal: nil, note: "Finished")
+        precondition(manager.logMeal(entry, replacing: nil, pet: identity(second)) != nil)
+        precondition(manager.logMeal(entry, replacing: nil, pet: pet) == nil)
+        await manager.sync(snapshot(first), token: token(first), excluding: [])
+        precondition(Center.requests[follow] == nil && Center.requests[other]?.time == .once(fire))
+        precondition(manager.mealEntries == [entry] && Center.requests[slot.requestID]?.time == .daily(slot.minute))
+        precondition(Center.requests[slot.requestID]?.notice?.body.contains("Last fed") == true)
+        precondition(!manager.isCurrent(follow) && manager.isCurrent(other))
+        precondition(manager.logMeal(entry, replacing: nil, pet: pet) != nil)
+        await manager.handle(requestID: slot.requestID, delivered: recent, snooze: true)
+        precondition(manager.mealPlan?.slots[0].later == nil)
+        precondition(manager.deleteMeal(entry, pet: pet) == nil)
+        await manager.sync(snapshot(first), token: token(first), excluding: [])
+        precondition(Center.requests[follow]?.time == .once(fire))
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: due)!
+        let late = MealEntry(scheduled: yesterday, fedAt: yesterday.addingTimeInterval(7200),
+                             grams: nil, kcal: 123, note: "")
+        precondition(manager.logMeal(late, replacing: nil, pet: pet) == nil)
+        precondition(manager.logMeal(entry, replacing: nil, pet: pet) == nil)
+        let error = await manager.saveMeal(food, pet: pet, petName: first.name)
+        precondition(error == nil)
+        manager.reset()
+        Keychain.set(nil, for: "token")
+        Keychain.set(nil, for: "slug")
+        for _ in 0..<100 where Center.requests.keys.contains(where: LocalAlert.owned) { await Task.yield() }
+        precondition(manager.menu == nil && manager.mealEntries.isEmpty)
+        precondition(!Center.requests.keys.contains(where: LocalAlert.owned))
+        open(second, in: manager)
+        precondition(manager.mealEntries.isEmpty)
+        open(first, in: manager)
+        await manager.sync(snapshot(first), token: token(first), excluding: [])
+        precondition(manager.menu == food && manager.mealEntries == [entry, late])
+        precondition(manager.mealEntries.last?.scheduled == yesterday)
+        print("Passed automatic follow-up, log, delete, pet isolation and restoration after sign-out")
     }
 
     static func main() async throws {
@@ -165,16 +265,18 @@ struct ReminderChecks {
         precondition(issue == nil && requests == red.ids)
         print("Passed in-app meal snooze and medication priority at capacity")
 
-        Center.beforePermission = { open(b, in: restored) }
+        // Use a pet without a saved menu so prior local preferences cannot mask a stale save.
+        let fresh = Pet(id: "test-fresh", name: "Example", slug: "fresh")
+        Center.beforePermission = { open(fresh, in: restored) }
         issue = await restored.saveMeal(first, pet: identity(a))
         precondition(issue != nil && restored.menu == nil && requests == red.ids)
-        await restored.sync(snapshot(b), token: token(b), excluding: [])
+        await restored.sync(snapshot(fresh), token: token(fresh), excluding: [])
         Center.allowed = false
-        await restored.setEnabled(true, pet: identity(b))
+        await restored.setEnabled(true, pet: identity(fresh))
         precondition(!restored.enabled)
         Center.allowed = true
         Center.beforeAdd = { restored.reset() }
-        let late = await restored.snooze("same", petID: b.id)
+        let late = await restored.snooze("same", petID: fresh.id)
         precondition(!late && requests.isEmpty && Keychain.get(savedKey) == nil)
         precondition(Center.requests[unrelated] != nil && Center.deliveredIDs == [unrelated])
         Keychain.set(legacy, for: oldKey)
@@ -183,5 +285,7 @@ struct ReminderChecks {
         Keychain.set("broken", for: savedKey)
         precondition(DoseReminders().menu == nil && Keychain.get(savedKey) == nil)
         print("Passed interrupted permission, denial, reset during add, unrelated alerts and invalid storage")
+        checkCalendar()
+        try await checkMealLog()
     }
 }

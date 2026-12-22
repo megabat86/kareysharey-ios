@@ -55,7 +55,7 @@ final class ReminderNotifications {
             categories = categories.filter { !Action.categories.contains($0.identifier) }
             for category in Action.categories {
                 let review = UNNotificationAction(identifier: Action.review,
-                    title: category == Action.dose ? "Review doses" : "Review meal",
+                    title: category == Action.dose ? "Review doses" : "Log meal",
                     options: [.foreground, .authenticationRequired])
                 let snooze = UNNotificationAction(identifier: Action.snooze,
                     title: category == Action.dose ? "Remind in 25 min" : "Snooze meal",
@@ -91,19 +91,28 @@ final class ReminderNotifications {
         center.removeDeliveredNotifications(withIdentifiers: Array(ids))
     }
 
-    /// No pet, medication, food, amount, token or account metadata, including in userInfo.
+    func clearDelivered(_ ids: Set<String>) {
+        center.removeDeliveredNotifications(withIdentifiers: Array(ids))
+    }
+
+    /// Show the planned serving in the banner. Routing never depends on the visible text.
     func add(_ alert: LocalAlert) async throws {
         let content = UNMutableNotificationContent()
-        content.title = alert.isMeal ? "Feeding reminder" : "Medication reminder"
-        content.body = alert.isMeal ? "Open the app to review the meal." :
-            "Open Upcoming to review the schedule and last log."
+        if alert.isMeal {
+            guard let notice = alert.notice else { throw CancellationError() }
+            content.title = notice.title
+            content.body = notice.body
+        } else {
+            content.title = "Medication reminder"
+            content.body = "Open Upcoming to review the schedule and last log."
+        }
         content.threadIdentifier = alert.isMeal ? Action.meal : Action.dose
         content.sound = .default
         let trigger: UNNotificationTrigger
         switch alert.time {
         case .once(let fire):
             guard fire.timeIntervalSinceNow > 0 else { throw CancellationError() }
-            content.categoryIdentifier = alert.isMeal ? Action.later : Action.dose
+            content.categoryIdentifier = alert.isMeal ? (alert.notice?.followUp == true ? Action.later : Action.meal) : Action.dose
             trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, fire.timeIntervalSinceNow), repeats: false)
         case .daily(let minute):
             // One local wall-clock occurrence per meal per day. No nagging timer.

@@ -52,6 +52,25 @@ struct FeedingFood: Codable, Equatable, Identifiable {
 }
 
 struct FeedingMenu: Codable, Equatable {
+    /// A missing portion denotes the original food planner. An empty portion
+    /// means the owner wants meal times without any default measurements.
+    struct SimplePortion: Codable, Equatable {
+        var grams: Double?
+        var kcal: Double?
+
+        static func draft(grams: String, calories: String) -> SimplePortion? {
+            let weight = FeedingFoodDraft.number(grams)
+            let energy = FeedingFoodDraft.number(calories)
+            guard grams.isEmpty || weight != nil, calories.isEmpty || energy != nil else { return nil }
+            return SimplePortion(grams: weight, kcal: energy)
+        }
+
+        func isValid(meals: Int) -> Bool {
+            grams.map { $0.isFinite && $0 > 0 && $0 <= 1_000_000 } != false &&
+                kcal.map { $0.isFinite && $0 > 0 && $0 * Double(meals) <= 10_000 } != false
+        }
+    }
+    var simple: SimplePortion?
     var targetKcal: Double
     var foods: [FeedingFood]
     /// Treats, supplements and other extras stay outside the meal portions.
@@ -60,20 +79,48 @@ struct FeedingMenu: Codable, Equatable {
     var snoozeMinutes = 45
     var minutes = [480, 1080]
 
-    init(targetKcal: Double = 0, foods: [FeedingFood] = [], extrasKcal: Double = 0) {
+    init(targetKcal: Double = 0, foods: [FeedingFood] = [], extrasKcal: Double = 0,
+         simple: SimplePortion? = nil) {
+        self.simple = simple
         self.targetKcal = targetKcal
         self.foods = foods
         self.extrasKcal = extrasKcal
     }
 
-    var foodKcal: Double { foods.reduce(0) { $0 + $1.kcal } }
+    var isSimple: Bool { simple != nil }
+
+    var foodKcal: Double {
+        if let simple { return (simple.kcal ?? 0) * Double(minutes.count) }
+        return foods.reduce(0) { $0 + $1.kcal }
+    }
     var totalKcal: Double { foodKcal + extrasKcal }
 
+    var plannedKcal: Double? {
+        guard isValid else { return nil }
+        if let simple { return simple.kcal }
+        return foodKcal / Double(minutes.count)
+    }
+
+    var plannedGrams: Double? {
+        guard isValid else { return nil }
+        if let simple { return simple.grams }
+        // A partial sum would understate the serving for a mixed menu.
+        var grams = 0.0
+        for food in foods {
+            guard let converted = food.converted(to: "g") else { return nil }
+            grams += converted.amount
+        }
+        return grams / Double(minutes.count)
+    }
+
     var isValid: Bool {
-        (1...1440).contains(snoozeMinutes) && (1...4).contains(minutes.count) &&
-            minutes == Set(minutes).sorted() &&
-            minutes.allSatisfy { (0..<1440).contains($0) } &&
-            (50...10_000).contains(targetKcal) && (0...10_000).contains(extrasKcal) &&
+        guard (1...1440).contains(snoozeMinutes), (1...4).contains(minutes.count),
+              minutes == Set(minutes).sorted(),
+              minutes.allSatisfy({ (0..<1440).contains($0) }) else { return false }
+        if let simple {
+            return foods.isEmpty && targetKcal == 0 && extrasKcal == 0 && simple.isValid(meals: minutes.count)
+        }
+        return (50...10_000).contains(targetKcal) && (0...10_000).contains(extrasKcal) &&
             (1...40).contains(foods.count) && Set(foods.map(\.id)).count == foods.count &&
             foods.allSatisfy(\.isValid) && totalKcal.isFinite && totalKcal <= 10_000
     }

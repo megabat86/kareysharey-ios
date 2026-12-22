@@ -13,7 +13,7 @@ for file in KareySharey/Account/Session.swift KareySharey/DoseStore.swift; do
 done
 # Use real response types, omitting the live network client.
 sed '/^enum API {/,$d' KareySharey/Account/API.swift > "$work/Replies.swift"
-swiftc -swift-version 5 "$work"/*.swift KareySharey/Service/Models.swift \
+swiftc -swift-version 5 -D MEAL_TESTS KareySharey/Feeding/MealHistory.swift "$work"/*.swift KareySharey/Service/Models.swift \
     KareySharey/State/DoseJournal.swift KareySharey/Feeding/FeedingMenu.swift \
     KareySharey/Reminders/ReminderPlan.swift KareySharey/Reminders/ReminderBook.swift \
     KareySharey/Reminders/DoseReminders.swift Tests/Reminders/Fakes.swift \

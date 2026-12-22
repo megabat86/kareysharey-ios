@@ -7,8 +7,8 @@ private struct NotificationChecks {
     static let later = "com.kareysharey.meal.later"
     static let open = "com.kareysharey.dose.open", snooze = "com.kareysharey.dose.later"
 
-    static func respond(_ request: UNNotificationRequest, _ action: String) async {
-        let response = UNNotificationResponse(notification: UNNotification(request: request, date: Date()),
+    static func respond(_ request: UNNotificationRequest, _ action: String, at date: Date = Date()) async {
+        let response = UNNotificationResponse(notification: UNNotification(request: request, date: date),
                                               actionIdentifier: action)
         await withCheckedContinuation { done in
             center.delegate!.userNotificationCenter(center, didReceive: response) { done.resume() }
@@ -23,7 +23,9 @@ private struct NotificationChecks {
     }
 
     static func check(_ category: String) -> UNNotificationRequest {
-        let matches = center.pending.values.filter { $0.content.categoryIdentifier == category }
+        let matches = center.pending.values.filter {
+            $0.content.categoryIdentifier == category && !$0.identifier.contains(".after.")
+        }
         precondition(matches.count == 1)
         let request = matches[0], content = request.content
         let prefix = category == dose ? ReminderPlan.prefix : MealPlan.prefix
@@ -31,10 +33,45 @@ private struct NotificationChecks {
         precondition(UUID(uuidString: String(request.identifier.dropFirst(prefix.count))) != nil)
         precondition(content.userInfo.isEmpty && content.subtitle.isEmpty && content.sound == .default)
         precondition(content.threadIdentifier == (category == dose ? dose : meal))
-        precondition(content.title == (category == dose ? "Medication reminder" : "Feeding reminder"))
-        precondition(content.body == (category == dose ? "Open Upcoming to review the schedule and last log." :
-                                       "Open the app to review the meal."))
+        if category == dose {
+            precondition(content.title == "Medication reminder")
+            precondition(content.body == "Open Upcoming to review the schedule and last log.")
+        }
         return request
+    }
+
+    static func checkMeal(_ request: UNNotificationRequest, name: String, time: String, body: String) {
+        let content = request.content
+        precondition(content.userInfo.isEmpty && content.subtitle.isEmpty && content.sound == .default)
+        precondition(content.threadIdentifier == meal)
+        precondition(content.title.contains(name) && content.title.contains(time))
+        precondition(content.body == body)
+        for value in ["private-id", "private-address", "private-token", "private-med"] {
+            precondition(!content.title.contains(value) && !content.body.contains(value))
+            precondition(!request.identifier.contains(value))
+        }
+    }
+
+    // Each unlogged occurrence has one follow-up, even if the app is suspended.
+    static func checkSchedule(name: String, body: String, time: String) -> UNNotificationRequest {
+        let primary = check(meal)
+        checkMeal(primary, name: name, time: time, body: body)
+        let followUps = center.pending.values.filter { $0.identifier.contains(".after.") }
+        precondition((7...8).contains(followUps.count) && center.pending.count == followUps.count + 3)
+        var days = Set<Date>()
+        for notice in followUps {
+            precondition(notice.identifier.hasPrefix(primary.identifier + ".after."))
+            precondition(notice.content.categoryIdentifier == later)
+            checkMeal(notice, name: name, time: time, body: body)
+            let stamp = Int(notice.identifier.split(separator: ".").last!)!
+            let due = Date(timeIntervalSince1970: TimeInterval(stamp))
+            let calendar = Calendar.current
+            precondition(calendar.component(.hour, from: due) == 8 && calendar.component(.minute, from: due) == 17)
+            precondition(days.insert(calendar.startOfDay(for: due)).inserted)
+            let delay = notice.trigger as! UNTimeIntervalNotificationTrigger
+            precondition(!delay.repeats && abs(delay.timeInterval - due.timeIntervalSinceNow - 2700) < 10)
+        }
+        return primary
     }
 
     static func main() async throws {
@@ -61,10 +98,15 @@ private struct NotificationChecks {
             FeedingFood(name: "Private food", amount: 95, unit: "g", kcal: 300)])
         menu.minutes = [497]
         menu.enabled = true
-        let result = await reminders.saveMeal(menu, pet: owner)
-        precondition(result == nil && center.prompts == 0 && center.pending.count == 3)
+        let result = await reminders.saveMeal(menu, pet: owner, petName: pet.name)
+        precondition(result == nil && center.prompts == 0)
         precondition(center.pending["other"] != nil && Set(center.delivered.keys) == ["other"])
-        let pill = check(dose), breakfast = check(meal)
+        let pill = check(dose)
+        let clock = DateFormatter()
+        clock.timeStyle = .short
+        let due = Calendar.current.date(bySettingHour: 8, minute: 17, second: 0, of: Date())!
+        let time = clock.string(from: due)
+        let breakfast = checkSchedule(name: pet.name, body: "95 g · 300 kcal • Tap to log.", time: time)
         let once = pill.trigger as! UNTimeIntervalNotificationTrigger
         let daily = breakfast.trigger as! UNCalendarNotificationTrigger
         precondition(!once.repeats && (3500...3600).contains(once.timeInterval))
@@ -79,7 +121,7 @@ private struct NotificationChecks {
             precondition([dose, meal, later].contains(category.identifier))
             precondition(category.actions.map(\.identifier) == (category.identifier == later ? [open] : [open, snooze]))
             precondition(category.intentIdentifiers.isEmpty && category.options.isEmpty)
-            precondition(category.actions[0].title == (category.identifier == dose ? "Review doses" : "Review meal"))
+            precondition(category.actions[0].title == (category.identifier == dose ? "Review doses" : "Log meal"))
             precondition(category.actions[0].options == [.foreground, .authenticationRequired])
             if category.actions.count == 2 {
                 precondition(category.actions[1].options == [.authenticationRequired])
@@ -95,20 +137,40 @@ private struct NotificationChecks {
         await respond(pill, open)
         precondition(reminders.review?.kind == .medication(med.id) && reminders.review?.pet == owner)
         reminders.consumeReview()
-        await respond(breakfast, UNNotificationDefaultActionIdentifier)
+        await respond(breakfast, UNNotificationDefaultActionIdentifier, at: due)
         precondition(reminders.review?.kind == .meal && Keychain.values == saved)
+        precondition(reminders.reviewMealDate == due)
         reminders.consumeReview()
-        await respond(breakfast, snooze)
-        let delayed = check(later).trigger as! UNTimeIntervalNotificationTrigger
+        let automatic = center.pending.values.first { $0.identifier.contains(".after.") }!
+        let automaticDue = Date(timeIntervalSince1970: Double(automatic.identifier.split(separator: ".").last!)!)
+        await respond(automatic, open, at: automaticDue.addingTimeInterval(2700))
+        precondition(reminders.review?.pet == owner && reminders.reviewMealDate == automaticDue)
+        reminders.consumeReview()
+        // Keeping the same clock time must still refresh every pending message.
+        menu.foods[0].amount = 105
+        menu.foods[0].kcal = 325
+        let edit = await reminders.saveMeal(menu, pet: owner, petName: pet.name)
+        precondition(edit == nil)
+        let editedBody = "105 g · 325 kcal • Tap to log."
+        let edited = checkSchedule(name: pet.name, body: editedBody, time: time)
+        await respond(edited, snooze)
+        let manual = check(later)
+        checkMeal(manual, name: pet.name, time: time, body: editedBody)
+        let delayed = manual.trigger as! UNTimeIntervalNotificationTrigger
         precondition(!delayed.repeats && (2600...2700).contains(delayed.timeInterval))
-        precondition(check(meal).identifier == breakfast.identifier && center.prompts == 0)
+        precondition(check(meal).identifier == edited.identifier && center.prompts == 0)
+        precondition(center.pending[edited.identifier + ".after." + String(Int(due.timeIntervalSince1970))] == nil)
+        await respond(manual, open, at: due.addingTimeInterval(2700))
+        precondition(reminders.review?.pet == owner && reminders.reviewMealDate == due)
+        reminders.consumeReview()
         center.delivered[pill.identifier] = UNNotification(request: pill, date: Date())
         reminders.reset()
         await respond(pill, open)
         let stale = await foreground(pill)
         precondition(stale.isEmpty)
+        for _ in 0..<100 where center.pending.count > 1 { await Task.yield() }
         precondition(reminders.review == nil && Set(center.pending.keys) == ["other"])
         precondition(Set(center.delivered.keys) == ["other"])
-        print("Notification adapter, privacy and action checks passed (fake system center)")
+        print("Dose privacy, meal details, automatic follow-ups, edit refresh, snooze and reset passed (fake system center)")
     }
 }
