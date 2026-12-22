@@ -133,6 +133,9 @@ struct ReminderChecks {
         precondition(!Center.requests.keys.contains(where: LocalAlert.owned))
         open(second, in: manager)
         precondition(manager.mealEntries.isEmpty)
+        await manager.sync(snapshot(second), token: token(second), excluding: [])
+        let restoredSlot = manager.mealPlan!.slots[0]
+        precondition(Center.requests[restoredSlot.datedID(due)]?.time == .once(fire))
         open(first, in: manager)
         await manager.sync(snapshot(first), token: token(first), excluding: [])
         precondition(manager.menu == food && manager.mealEntries == [entry, late])

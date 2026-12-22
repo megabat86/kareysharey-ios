@@ -139,8 +139,8 @@ final class Session: ObservableObject {
 
     /// Only after the server confirms deletion. Expired credentials and ordinary
     /// sign-out pause alerts without removing the local feeding history.
-    func afterAccountDeletion() {
-        var ids = Set(pets.compactMap(\.petID))
+    func afterDeletionWithoutSession(wholeAccount: Bool) {
+        var ids: Set<String> = wholeAccount ? Set(pets.compactMap(\.petID)) : []
         if let id = reminderPet?.id { ids.insert(id) }
         DoseReminders.shared.eraseMeals(for: ids)
         clear()

@@ -247,6 +247,10 @@ final class DoseReminders: ObservableObject {
             guard let menu = saved ?? prior?.menu else { return }
             if saved == nil { try file.saveMenu(menu) }
             var plan = MealPlan(pet: pet, menu: menu, previous: prior)
+            if saved != nil, prior == nil {
+                // Signing back in between a meal and its follow-up does not start a new schedule.
+                for i in plan.slots.indices { plan.slots[i].startsAt = nil }
+            }
             if let name, !name.isEmpty { plan.displayName = name }
             if let entries = try? file.load() { plan.updateCompletions(entries) }
             next.meals[pet.id] = plan

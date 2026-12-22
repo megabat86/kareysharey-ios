@@ -135,7 +135,21 @@ struct IsolationChecks {
         await session.signOut()
         session.adopt(token: "one.back", slug: API.first.slug, petName: API.first.name)
         precondition(alerts.menu == sample && alerts.mealEntries == [entry])
-        session.afterAccountDeletion()
+        API.members = [API.first, API.second]
+        await session.refreshPets()
+        try await session.switchTo(API.second)
+        let other = session.reminderPet!
+        let otherIssue = await alerts.saveMeal(sample, pet: other)
+        precondition(otherIssue == nil)
+        await session.refreshPets()
+        // Deleting just one pet can return no replacement session. Keep the sibling.
+        session.afterDeletionWithoutSession(wholeAccount: false)
+        session.adopt(token: "two.new", slug: API.second.slug, petName: API.second.name)
+        precondition(alerts.menu == nil && alerts.mealEntries.isEmpty)
+        session.adopt(token: "one.returning", slug: API.first.slug, petName: API.first.name)
+        precondition(alerts.menu == sample && alerts.mealEntries == [entry])
+        await session.refreshPets()
+        session.afterDeletionWithoutSession(wholeAccount: true)
         session.adopt(token: "one.new", slug: API.first.slug, petName: API.first.name)
         precondition(alerts.menu == nil && alerts.mealEntries.isEmpty)
         print("Session, dose journal, meal retention, account deletion, undo and reminder isolation checks passed")
