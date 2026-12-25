@@ -4,8 +4,8 @@ import Foundation
 @MainActor
 struct ReminderChecks {
     typealias Center = ReminderNotifications
-    static let a = Pet(id: "test-one", name: "Example", slug: "first")
-    static let b = Pet(id: "test-two", name: "Example", slug: "second")
+    static let a = Pet(id: "test-one", name: "Example A", slug: "first")
+    static let b = Pet(id: "test-two", name: "Example B", slug: "second")
     static let now = Date().addingTimeInterval(-10)
     static let savedKey = "medication-reminders-v2"
     static let oldKey = "medication-reminders-v1"
@@ -201,6 +201,12 @@ struct ReminderChecks {
         plan.automatic = true
         let original = plan.snoozeCandidate("same", now: now)!
         plan.replace("same", with: original)
+        // Older installs have pending alerts but no display text in the saved plan.
+        for (id, var entry) in plan.entries {
+            entry.notice = nil
+            plan.replace(id, with: entry)
+            Center.requests[entry.requestID] = entry.alert
+        }
         let legacy = try JSONEncoder().encode(plan).base64EncodedString()
         Keychain.set(legacy, for: oldKey)
         Center.requests[unrelated] = LocalAlert(id: unrelated, time: .daily(30))
@@ -209,6 +215,7 @@ struct ReminderChecks {
         await manager.sync(snapshot(a), token: token(a), excluding: [])
         precondition(manager.enabled && manager.snoozed["same"] == original.fire)
         precondition(Keychain.get(oldKey) == nil && requests == plan.ids)
+        precondition(plan.ids.allSatisfy { Center.requests[$0]?.notice?.title == "Example A · Example" })
         precondition(Center.deliveredIDs == [original.requestID, unrelated] && Center.prompts == 0)
         print("Passed v1 upgrade, unchanged request IDs and scoped orphan cleanup")
 
@@ -219,12 +226,15 @@ struct ReminderChecks {
         let didSnooze = await manager.snooze("same", petID: b.id)
         let blue = try saved().doses[b.id]!
         precondition(didSnooze && blue.ids.isDisjoint(with: plan.ids) && requests == plan.ids.union(blue.ids))
+        precondition(blue.ids.allSatisfy { Center.requests[$0]?.notice?.title == "Example B · Example" })
+        precondition(plan.ids.allSatisfy { Center.requests[$0]?.notice?.title == "Example A · Example" })
         let blueTimes = manager.snoozed
         await manager.handle(requestID: original.requestID, delivered: now, snooze: false)
         precondition(manager.review?.pet == identity(a) && manager.review?.kind == .medication("same"))
         await manager.handle(requestID: original.requestID, delivered: now, snooze: true)
         let red = try saved().doses[a.id]!
         let changed = red.entries["same"]!
+        precondition(Center.requests[changed.requestID]?.notice?.title == "Example A · Example")
         precondition(manager.review == nil && !manager.isCurrent(original.requestID))
         precondition(changed.requestID != original.requestID && abs(changed.fire.timeIntervalSinceNow - 1500) < 5)
         precondition(manager.snoozed == blueTimes && requests == red.ids.union(blue.ids))
@@ -237,6 +247,11 @@ struct ReminderChecks {
 
         let restored = DoseReminders()
         precondition(restored.snoozed == blueTimes && restored.isCurrent(changed.requestID))
+        let cancelled = restored.cancel(["same"], pet: b)
+        let renamed = Pet(id: b.id, name: "New B", slug: b.slug)
+        restored.undo(cancelled, snapshot: snapshot(renamed), excluding: [])
+        let undone = try saved().doses[b.id]!.entries["same"]!
+        precondition(undone.notice?.title == "New B · Example" && undone.snooze == blueTimes["same"])
         await restored.sync(snapshot(b), token: token(b), excluding: ["same"])
         precondition(restored.snoozed.isEmpty && requests == red.ids.union([blue.entries["next"]!.requestID]))
         await restored.setEnabled(false, pet: identity(b))

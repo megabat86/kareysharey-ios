@@ -34,8 +34,10 @@ private struct NotificationChecks {
         precondition(content.userInfo.isEmpty && content.subtitle.isEmpty && content.sound == .default)
         precondition(content.threadIdentifier == (category == dose ? dose : meal))
         if category == dose {
-            precondition(content.title == "Medication reminder")
-            precondition(content.body == "Open Upcoming to review the schedule and last log.")
+            for value in ["private-id", "private-address", "private-token", "private-med"] {
+                precondition(!content.title.contains(value) && !content.body.contains(value))
+                precondition(!request.identifier.contains(value))
+            }
         }
         return request
     }
@@ -101,7 +103,24 @@ private struct NotificationChecks {
         let result = await reminders.saveMeal(menu, pet: owner, petName: pet.name)
         precondition(result == nil && center.prompts == 0)
         precondition(center.pending["other"] != nil && Set(center.delivered.keys) == ["other"])
+        let original = check(dose)
+        precondition(original.content.title == "Private pet · Private medication")
+        precondition(original.content.body == "Tap to review this dose.")
+
+        // A saved dose can change without any change to the scheduled time.
+        var revised = med
+        revised.usual = DoseDetails(amount: 1, unit: "tablet", route: "oral")
+        precondition(ReminderNotice.dose(pet: pet, medication: revised).body == original.content.body)
+        revised.defaultSaved = true
+        let updated = UpcomingSnapshot(pet: pet, medications: [revised], doses: [], appointments: [], fetchedAt: Date())
+        await reminders.sync(updated, token: token, excluding: [])
         let pill = check(dose)
+        precondition(pill.identifier == original.identifier && pill.content.title == original.content.title)
+        precondition(pill.content.body == "Usual dose · 1 tablet · oral")
+        revised.usual = DoseDetails(amount: nil, unit: nil, route: "oral")
+        precondition(ReminderNotice.dose(pet: pet, medication: revised).body == original.content.body)
+        revised.usual = DoseDetails(amount: 2, unit: nil, route: nil)
+        precondition(ReminderNotice.dose(pet: pet, medication: revised).body == original.content.body)
         let clock = DateFormatter()
         clock.timeStyle = .short
         let due = Calendar.current.date(bySettingHour: 8, minute: 17, second: 0, of: Date())!
@@ -163,6 +182,29 @@ private struct NotificationChecks {
         await respond(manual, open, at: due.addingTimeInterval(2700))
         precondition(reminders.review?.pet == owner && reminders.reviewMealDate == due)
         reminders.consumeReview()
+
+        let past = Medication(id: med.id, name: "Renamed medication", strength: med.strength,
+            presentation: med.presentation, perDose: 2, intervalHours: 8, asNeeded: false,
+            lastDose: nil, nextDue: Date().addingTimeInterval(-60),
+            usual: DoseDetails(amount: 3, unit: "mL", route: nil), defaultSaved: true)
+        let pastSchedule = UpcomingSnapshot(pet: pet, medications: [past], doses: [], appointments: [], fetchedAt: Date())
+        await reminders.sync(pastSchedule, token: token, excluding: [])
+        let snoozed = await reminders.snooze(med.id, petID: pet.id)
+        precondition(snoozed)
+        let next = check(dose)
+        precondition(next.content.title == "Private pet · Renamed medication")
+        precondition(next.content.body == "Usual dose · 3 mL")
+        let deadline = reminders.snoozed[med.id]!
+        let renamed = Pet(id: pet.id, name: "New name", slug: pet.slug)
+        let renamedSchedule = UpcomingSnapshot(pet: renamed, medications: [past], doses: [], appointments: [], fetchedAt: Date())
+        await reminders.sync(renamedSchedule, token: token, excluding: [])
+        let refreshed = check(dose)
+        precondition(refreshed.identifier == next.identifier && reminders.snoozed[med.id] == deadline)
+        precondition(refreshed.content.title == "New name · Renamed medication")
+        await respond(refreshed, snooze)
+        let again = check(dose)
+        precondition(again.identifier != refreshed.identifier && again.content.title == refreshed.content.title)
+        precondition(again.content.body == refreshed.content.body)
         center.delivered[pill.identifier] = UNNotification(request: pill, date: Date())
         reminders.reset()
         await respond(pill, open)
@@ -171,6 +213,6 @@ private struct NotificationChecks {
         for _ in 0..<100 where center.pending.count > 1 { await Task.yield() }
         precondition(reminders.review == nil && Set(center.pending.keys) == ["other"])
         precondition(Set(center.delivered.keys) == ["other"])
-        print("Dose privacy, meal details, automatic follow-ups, edit refresh, snooze and reset passed (fake system center)")
+        print("Named dose and meal alerts, saved amounts, edit refresh, snooze, routing and reset passed (fake system center)")
     }
 }

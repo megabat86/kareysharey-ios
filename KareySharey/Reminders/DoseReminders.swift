@@ -16,7 +16,7 @@ final class DoseReminders: ObservableObject {
     @Published private(set) var mealEntries: [MealEntry] = []
     @Published private(set) var mealHistoryError: String?
     private(set) var reviewMealDate: Date?
-    private var scheduledMeals: [String: LocalAlert] = [:]
+    private var scheduledAlerts: [String: LocalAlert] = [:]
 
     #if MEAL_TESTS
     private static let fixtureRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -296,8 +296,8 @@ final class DoseReminders: ObservableObject {
         consumeReview()
         mealEntries = []
         mealHistoryError = nil
-        center.remove(Set(scheduledMeals.keys))
-        scheduledMeals.removeAll()
+        center.remove(Set(scheduledAlerts.keys))
+        scheduledAlerts.removeAll()
         commit(ReminderBook(), invalidating: true)
         Keychain.set(nil, for: storageKey)
         Keychain.set(nil, for: legacyKey)
@@ -321,7 +321,9 @@ final class DoseReminders: ObservableObject {
         plan.update(from: snapshot, excluding: excluding)
         for (id, old) in removed {
             guard let current = plan.entries[id], old.due == current.due, old.last == current.last else { continue }
-            plan.replace(id, with: old)
+            var restored = old
+            restored.notice = current.notice
+            plan.replace(id, with: restored)
         }
         var next = book
         next.doses[plan.petID] = plan
@@ -496,7 +498,7 @@ final class DoseReminders: ObservableObject {
         var next = book
         next.doses[pet.id] = plan
         guard commit(next) else { return false }
-        if await addSnooze(LocalAlert(id: later.requestID, time: .once(later.fire))) { return true }
+        if await addSnooze(later.alert) { return true }
         if book.doses[pet.id]?.entries[id] == later {
             var rollback = book
             rollback.doses[pet.id]?.replace(id, with: entry)
@@ -589,7 +591,7 @@ final class DoseReminders: ObservableObject {
             let expired = pending.filter(LocalAlert.owned).subtracting(live)
             let orphaned = delivered.filter { LocalAlert.owned($0) && book.target(for: $0) == nil }
             center.remove(expired.union(orphaned))
-            scheduledMeals = scheduledMeals.filter { live.contains($0.key) }
+            scheduledAlerts = scheduledAlerts.filter { live.contains($0.key) }
             if alerts.isEmpty { return }
             let allowed = await permission(prompt: false)
             guard revision == start else { continue }
@@ -612,8 +614,8 @@ final class DoseReminders: ObservableObject {
             }
             if insufficient { errorMessage = capacityError }
             else if errorMessage == capacityError { errorMessage = nil }
-            for alert in selected where !pending.contains(alert.id) ||
-                (alert.isMeal && scheduledMeals[alert.id] != alert) {
+            // Replace pending text under the same ID, keeping the original fire time and actions.
+            for alert in selected where !pending.contains(alert.id) || scheduledAlerts[alert.id] != alert {
                 guard revision == start else { break }
                 _ = await add(alert)
             }
@@ -629,7 +631,7 @@ final class DoseReminders: ObservableObject {
         if pending.contains(alert.id) { return true }
         if pending.count >= 64 {
             // Make room for an explicit action before a distant automatic follow-up.
-            guard let last = scheduledMeals.values.filter({ $0.id.contains(".after.") && pending.contains($0.id) })
+            guard let last = scheduledAlerts.values.filter({ $0.isMeal && $0.id.contains(".after.") && pending.contains($0.id) })
                 .max(by: { lhs, rhs in
                     guard case .once(let a) = lhs.time, case .once(let b) = rhs.time else { return false }
                     return a < b
@@ -638,7 +640,7 @@ final class DoseReminders: ObservableObject {
                 return false
             }
             center.remove([last.id])
-            scheduledMeals[last.id] = nil
+            scheduledAlerts[last.id] = nil
         }
         return await add(alert)
     }
@@ -647,7 +649,7 @@ final class DoseReminders: ObservableObject {
         guard isCurrent(alert.id) else { return false }
         do {
             try await center.add(alert)
-            if alert.isMeal { scheduledMeals[alert.id] = alert }
+            scheduledAlerts[alert.id] = alert
             guard isCurrent(alert.id) else {
                 center.remove([alert.id])
                 return false

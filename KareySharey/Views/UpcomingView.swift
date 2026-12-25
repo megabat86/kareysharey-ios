@@ -99,7 +99,7 @@ private struct ReminderSettings: View {
                 }
                 Section {
                     Label("Review a dose or snooze for 25 minutes from a notification.", systemImage: "clock")
-                    Label("Dose alerts hide medication names. Meal alerts show the pet, time and planned portion.", systemImage: "bell")
+                    Label("Dose alerts show your pet’s name, the medication and the usual dose if saved.", systemImage: "bell")
                 }
                 if let message = reminders.errorMessage {
                     Section {

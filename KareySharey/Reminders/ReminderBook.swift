@@ -124,7 +124,7 @@ struct MealPlan: Codable, Equatable {
         return nil
     }
 
-    func notice(minute: Int, followUp: Bool) -> MealNotice {
+    func notice(minute: Int, followUp: Bool) -> ReminderNotice {
         let clock = Date(timeIntervalSinceReferenceDate: TimeInterval(minute * 60))
         let formatter = DateFormatter()
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
@@ -149,7 +149,7 @@ struct MealPlan: Codable, Equatable {
             let stamp = lastFed.formatted(.dateTime.month(.abbreviated).day().hour().minute())
             body += "\nLast fed \(stamp)."
         }
-        return MealNotice(title: title, body: body, followUp: followUp)
+        return ReminderNotice(title: title, body: body, followUp: followUp)
     }
 
     init(pet: ReminderPet, menu: FeedingMenu, previous: MealPlan? = nil, now: Date = Date()) {
@@ -166,11 +166,6 @@ struct MealPlan: Codable, Equatable {
     }
 }
 
-struct MealNotice: Equatable {
-    let title: String
-    let body: String
-    let followUp: Bool
-}
 struct ReminderTarget: Equatable {
     enum Kind: Equatable {
         case medication(String)
@@ -188,12 +183,16 @@ struct LocalAlert: Equatable {
     }
     let id: String
     let time: Time
-    var notice: MealNotice?
+    var notice: ReminderNotice?
     var isMeal: Bool { id.hasPrefix(MealPlan.prefix) }
 
     static func owned(_ id: String) -> Bool {
         id.hasPrefix(ReminderPlan.prefix) || id.hasPrefix(MealPlan.prefix)
     }
+}
+
+extension ReminderPlan.Entry {
+    var alert: LocalAlert { LocalAlert(id: requestID, time: .once(fire), notice: notice) }
 }
 
 /// The active pet binds the persisted family to the current Keychain session.
@@ -238,7 +237,7 @@ struct ReminderBook: Codable, Equatable {
             if lhs.fire == rhs.fire { return lhs.requestID < rhs.requestID }
             return lhs.fire < rhs.fire
         }
-        var alerts = entries.map { LocalAlert(id: $0.requestID, time: .once($0.fire)) }
+        var alerts = entries.map(\.alert)
         var dated: [(Date, LocalAlert)] = []
         let calendar = Calendar.current
         for key in meals.keys.sorted() {

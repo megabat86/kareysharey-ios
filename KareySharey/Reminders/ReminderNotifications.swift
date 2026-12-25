@@ -95,16 +95,17 @@ final class ReminderNotifications {
         center.removeDeliveredNotifications(withIdentifiers: Array(ids))
     }
 
-    /// Show the planned serving in the banner. Routing never depends on the visible text.
+    /// Routing never depends on the visible text.
     func add(_ alert: LocalAlert) async throws {
         let content = UNMutableNotificationContent()
-        if alert.isMeal {
-            guard let notice = alert.notice else { throw CancellationError() }
+        if let notice = alert.notice {
             content.title = notice.title
             content.body = notice.body
         } else {
-            content.title = "Medication reminder"
-            content.body = "Open Upcoming to review the schedule and last log."
+            // Keep a pre-upgrade dose active until this pet's next sync supplies names.
+            guard !alert.isMeal else { throw CancellationError() }
+            content.title = "Dose reminder"
+            content.body = "Tap to review this dose."
         }
         content.threadIdentifier = alert.isMeal ? Action.meal : Action.dose
         content.sound = .default
