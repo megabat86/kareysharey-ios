@@ -16,10 +16,11 @@ targets:
     platform: iOS
     sources:
       - KareySharey
-    entitlements:            # XcodeGen writes this file in CI; the App Store profile carries the same capability
+    entitlements:            # Codemagic matches notification capabilities to its installed profile before XcodeGen.
       path: KareySharey/KareySharey.entitlements
       properties:
         com.apple.developer.applesignin: [Default]
+        com.apple.developer.usernotifications.time-sensitive: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kareysharey.app

@@ -107,6 +107,19 @@ private struct NotificationChecks {
         precondition(original.content.title == "Private pet · Private medication")
         precondition(original.content.body == "Tap to review this dose.")
 
+        center.timeSensitiveSetting = .enabled
+        await reminders.refreshNotificationAccess()
+        precondition(check(dose).content.interruptionLevel == .timeSensitive)
+        center.criticalAlertSetting = .enabled
+        await reminders.refreshNotificationAccess()
+        let critical = center.pending[original.identifier]!.content
+        precondition(critical.interruptionLevel == .critical && critical.sound == .defaultCritical)
+        precondition(check(meal).content.interruptionLevel == .timeSensitive)
+        center.criticalAlertSetting = .disabled
+        center.timeSensitiveSetting = .disabled
+        await reminders.refreshNotificationAccess()
+        precondition(check(dose).content.interruptionLevel == .active)
+
         // A saved dose can change without any change to the scheduled time.
         var revised = med
         revised.usual = DoseDetails(amount: 1, unit: "tablet", route: "oral")

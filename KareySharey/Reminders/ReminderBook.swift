@@ -177,6 +177,7 @@ struct ReminderTarget: Equatable {
 }
 
 struct LocalAlert: Equatable {
+    enum Priority { case standard, timeSensitive, critical }
     enum Time: Equatable {
         case once(Date)
         case daily(Int)
@@ -184,6 +185,8 @@ struct LocalAlert: Equatable {
     let id: String
     let time: Time
     var notice: ReminderNotice?
+    // Device settings are applied at scheduling time, never saved in a pet's plan.
+    var priority: Priority = .standard
     var isMeal: Bool { id.hasPrefix(MealPlan.prefix) }
 
     static func owned(_ id: String) -> Bool {

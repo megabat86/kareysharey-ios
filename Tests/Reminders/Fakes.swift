@@ -27,12 +27,13 @@ final class ReminderNotifications {
     static var beforePermission: (() -> Void)?
 
     func install() {}
-    func permission(prompt: Bool) async -> Bool {
+    func requestCriticalAlerts() async {}
+    func permission(prompt: Bool) async -> ReminderAccess {
         if prompt { Self.prompts += 1 }
         let run = Self.beforePermission
         Self.beforePermission = nil
         run?()
-        return Self.allowed
+        return ReminderAccess(allowed: Self.allowed, timeSensitive: .off, critical: .off)
     }
     func pending() async -> Set<String> { Set(Self.requests.keys) }
     func delivered() async -> Set<String> { Self.deliveredIDs }

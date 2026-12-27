@@ -68,13 +68,37 @@ final class ReminderNotifications {
         }
     }
 
-    func permission(prompt: Bool) async -> Bool {
-        switch await center.notificationSettings().authorizationStatus {
-        case .authorized, .provisional, .ephemeral: return true
-        case .notDetermined where prompt:
-            return (try? await center.requestAuthorization(options: [.alert, .sound])) == true
-        default: return false
+    func requestCriticalAlerts() async {
+        #if KS_CRITICAL_ALERTS
+        _ = try? await center.requestAuthorization(options: [.alert, .sound, .criticalAlert])
+        #endif
+    }
+
+    func permission(prompt: Bool) async -> ReminderAccess {
+        var settings = await center.notificationSettings()
+        if prompt && settings.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound])
+            settings = await center.notificationSettings()
         }
+        func state(_ value: UNNotificationSetting) -> ReminderAccess.Setting {
+            switch value {
+            case .enabled: return .on
+            case .disabled: return .off
+            default: return .unavailable
+            }
+        }
+        let allowed = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
+        #if KS_CRITICAL_ALERTS
+        let critical = state(settings.criticalAlertSetting)
+        #else
+        let critical = ReminderAccess.Setting.unavailable
+        #endif
+        #if KS_TIME_SENSITIVE
+        let timeSensitive = state(settings.timeSensitiveSetting)
+        #else
+        let timeSensitive = ReminderAccess.Setting.unavailable
+        #endif
+        return ReminderAccess(allowed: allowed, timeSensitive: timeSensitive, critical: critical)
     }
 
     func pending() async -> Set<String> {
@@ -109,6 +133,13 @@ final class ReminderNotifications {
         }
         content.threadIdentifier = alert.isMeal ? Action.meal : Action.dose
         content.sound = .default
+        switch alert.priority {
+        case .critical:
+            content.interruptionLevel = .critical
+            content.sound = .defaultCritical
+        case .timeSensitive: content.interruptionLevel = .timeSensitive
+        case .standard: content.interruptionLevel = .active
+        }
         let trigger: UNNotificationTrigger
         switch alert.time {
         case .once(let fire):

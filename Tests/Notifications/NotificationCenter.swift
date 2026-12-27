@@ -1,4 +1,5 @@
 import Foundation
+enum UNNotificationSetting { case enabled, disabled, notSupported }
 
 // Only the surface used by ReminderNotifications. No OS requests or permissions.
 let UNNotificationDefaultActionIdentifier = "default"
@@ -17,7 +18,9 @@ struct UNNotificationCategory: Hashable {
     let options: Set<String>
 }
 final class UNMutableNotificationContent {
-    enum Sound { case `default` }
+    enum Sound { case `default`, defaultCritical }
+    enum Level { case active, timeSensitive, critical }
+    var interruptionLevel = Level.active
     var sound: Sound?
     var title = "", subtitle = "", body = "", categoryIdentifier = "", threadIdentifier = ""
     var userInfo: [AnyHashable: Any] = [:]
@@ -53,7 +56,9 @@ protocol UNUserNotificationCenterDelegate: AnyObject {
 @MainActor
 final class UNUserNotificationCenter {
     enum Status { case authorized, provisional, ephemeral, notDetermined, denied }
-    enum Permission { case alert, sound }
+    enum Permission { case alert, sound, criticalAlert }
+    var timeSensitiveSetting = UNNotificationSetting.disabled
+    var criticalAlertSetting = UNNotificationSetting.disabled
     static let singleton = UNUserNotificationCenter()
     static func current() -> UNUserNotificationCenter { singleton }
     weak var delegate: UNUserNotificationCenterDelegate?

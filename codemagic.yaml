@@ -35,6 +35,8 @@ workflows:
           grep CURRENT_PROJECT_VERSION project.yml
       - name: Verify checkout and stamp the source revision
         script: python3 Tests/Packaging/check_release.py stamp
+      - name: Match reminder capabilities to the installed App Store profile
+        script: python3 Tests/Packaging/notification_signing.py
       - name: Generate the Xcode project
         script: xcodegen generate
       - name: Apply signing profiles

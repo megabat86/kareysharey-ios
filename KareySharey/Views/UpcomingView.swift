@@ -5,12 +5,24 @@ struct UpcomingView: View {
     @EnvironmentObject private var store: DoseStore
     @ObservedObject private var reminders = DoseReminders.shared
     @State private var showingAlerts = false
+    @State private var prescriptions = false
     @State private var adding = false
     let showMeals: () -> Void
 
     var body: some View {
         Screen("") {
             VStack(spacing: 0) {
+                Button { prescriptions = true } label: {
+                    HStack {
+                        Label("Medications", systemImage: "pills")
+                        Spacer()
+                        Text("Recent & refills").foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal).frame(minHeight: 48)
+                }.background(Theme.card)
+                Divider()
                 Button(action: showMeals) {
                     HStack {
                         Label("Meals", systemImage: "fork.knife")
@@ -65,6 +77,9 @@ struct UpcomingView: View {
                     .accessibilityLabel("Dose reminders")
                 }
             }
+            .sheet(isPresented: $prescriptions, onDismiss: { Task { await store.refresh() } }) {
+                PrescriptionTracker().environmentObject(store)
+            }
             .sheet(isPresented: $adding) { AddMedication().environmentObject(store) }
             .sheet(isPresented: $showingAlerts) { ReminderSettings() }
         }
@@ -77,6 +92,13 @@ private struct ReminderSettings: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var reminders = DoseReminders.shared
     @State private var busy = false
+    private func status(_ value: ReminderAccess.Setting) -> String {
+        switch value {
+        case .on: return "On"
+        case .off: return "Off"
+        case .unavailable: return "Unavailable"
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -101,6 +123,21 @@ private struct ReminderSettings: View {
                     Label("Review a dose or snooze for 25 minutes from a notification.", systemImage: "clock")
                     Label("Dose alerts show your pet’s name, the medication and the usual dose if saved.", systemImage: "bell")
                 }
+                if let access = reminders.notificationAccess {
+                    Section("Alert priority") {
+                        LabeledContent("Time Sensitive", value: status(access.timeSensitive))
+                        LabeledContent("Critical Alerts for doses", value: status(access.critical))
+                        if access.critical == .off {
+                            Button("Request Critical Alerts") {
+                                Task { await reminders.refreshNotificationAccess(requestCritical: true) }
+                            }
+                        }
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                            Link("Notification settings", destination: url)
+                        }
+                        Text("Meals use Time Sensitive alerts when available. Critical dose alerts can sound through Silent Mode and Focus.").font(.footnote)
+                    }
+                }
                 if let message = reminders.errorMessage {
                     Section {
                         Text(message).foregroundStyle(Theme.alert)
@@ -110,6 +147,7 @@ private struct ReminderSettings: View {
                     }
                 }
             }
+            .task { await reminders.refreshNotificationAccess() }
             .navigationTitle("Dose reminders")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }

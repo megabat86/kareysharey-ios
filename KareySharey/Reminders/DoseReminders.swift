@@ -3,11 +3,31 @@ import Foundation
 import Combine
 #endif
 
+struct ReminderAccess: Equatable {
+    enum Setting { case unavailable, off, on }
+    let allowed: Bool
+    let timeSensitive: Setting
+    let critical: Setting
+
+    func applying(to alert: LocalAlert) -> LocalAlert {
+        var result = alert
+        if allowed && !alert.isMeal && critical == .on {
+            result.priority = .critical
+        } else if allowed && timeSensitive == .on {
+            result.priority = .timeSensitive
+        } else {
+            result.priority = .standard
+        }
+        return result
+    }
+}
+
 @MainActor
 final class DoseReminders: ObservableObject {
     static let shared = DoseReminders()
 
     @Published private(set) var enabled = false
+    @Published private(set) var notificationAccess: ReminderAccess?
     @Published private(set) var snoozed: [String: Date] = [:]
     @Published private(set) var errorMessage: String?
     @Published private(set) var review: ReminderTarget?
@@ -469,8 +489,23 @@ final class DoseReminders: ObservableObject {
         return errorMessage
     }
 
+    /// A settings change also affects already queued requests for other pets.
+    func refreshNotificationAccess(requestCritical: Bool = false) async {
+        if requestCritical { await center.requestCriticalAlerts() }
+        let access = await center.permission(prompt: false)
+        guard access != notificationAccess else { return }
+        notificationAccess = access
+        revision += 1
+        await reconcile()
+    }
+
     private func permission(prompt: Bool) async -> Bool {
-        let allowed = await center.permission(prompt: prompt)
+        let access = await center.permission(prompt: prompt)
+        if notificationAccess != access {
+            notificationAccess = access
+            revision += 1
+        }
+        let allowed = access.allowed
         if !allowed, book.active != nil { errorMessage = permissionError }
         else if allowed, errorMessage == permissionError { errorMessage = nil }
         return allowed
@@ -614,9 +649,12 @@ final class DoseReminders: ObservableObject {
             }
             if insufficient { errorMessage = capacityError }
             else if errorMessage == capacityError { errorMessage = nil }
-            // Replace pending text under the same ID, keeping the original fire time and actions.
-            for alert in selected where !pending.contains(alert.id) || scheduledAlerts[alert.id] != alert {
+            // Replace pending text or priority under the same ID without moving its deadline.
+            guard let access = notificationAccess else { return }
+            for request in selected {
                 guard revision == start else { break }
+                let alert = access.applying(to: request)
+                if pending.contains(alert.id) && scheduledAlerts[alert.id] == alert { continue }
                 _ = await add(alert)
             }
             if revision == start { return }
@@ -642,7 +680,8 @@ final class DoseReminders: ObservableObject {
             center.remove([last.id])
             scheduledAlerts[last.id] = nil
         }
-        return await add(alert)
+        guard let access = notificationAccess, access.allowed else { return false }
+        return await add(access.applying(to: alert))
     }
 
     private func add(_ alert: LocalAlert) async -> Bool {
