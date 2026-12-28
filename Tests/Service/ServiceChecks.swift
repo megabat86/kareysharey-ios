@@ -49,7 +49,53 @@ private struct ServiceChecks {
         catch let error as KareyAPIError { precondition(error == expected, "\(error) differs from \(expected)") }
     }
 
+    static func checkRecentPrescriptions() async throws {
+        // The owner log includes confirmed doses even when the schedule no longer lists the drug.
+        let owner = """
+        {"id":"petA","name":"Test","care":{"medTracker":[
+          {"id":1,"name":"Active","intervalHours":8,"lastDose":"\(stamp)","nextDue":"\(later)"},
+          {"id":2,"name":"Finished","done":true,"refills":0,"presentation":"capsule"},
+          {"id":3,"name":"Closed","manualEnd":true,"presentation":"liquid"},
+          {"id":4,"name":"Visit","inClinic":true},
+          {"id":5,"name":"Office","done":true,"presentation":"Injectable"}
+        ]}}
+        """
+        func row(_ id: String, _ med: Int, _ name: String, _ secondsAgo: Int,
+                 source: String = "sms", route: String = "oral") -> String {
+            let given = OwnerDate.string(OwnerDate.parse(now)!.addingTimeInterval(-Double(secondsAgo)))
+            return """
+            {"id":"\(id)","med_id":"\(med)","name":"\(name)","given_at":"\(given)",
+             "logged_at":"\(now)","record_id":"record-\(id)","source":"\(source)","details":{"route":"\(route)"}}
+            """
+        }
+        let boundary = 90 * 86400
+        let log = [
+            row("earlier", 9, "Amantadine", 3600), row("finished", 2, "Finished", 120),
+            row("active", 1, "Active", 60), row("visit", 4, "Visit", 30),
+            row("closed", 3, "Closed", boundary), row("old", 10, "Older", boundary + 1),
+            row("office", 5, "Office", 15), row("iv", 6, "Infusion", 10, route: "IV"),
+            row("clinic", 7, "Visit only", 5, source: "clinic"), row("latest", 9, "Amantadine", 0)
+        ]
+        let payload = """
+        {"now":"\(now)","schedule":\(owner),"doses":[\(log.joined(separator: ","))]}
+        """
+        let snapshot = try await KareyAPI(transport: Stub([(payload, 200)])).snapshot(token: token)
+        precondition(snapshot.medications.map(\.id) == ["1"] && snapshot.medications.first?.nextDue == OwnerDate.parse(later))
+        precondition(snapshot.doses.count == log.count)
+        let recent = snapshot.recentPrescriptions
+        precondition(recent.map(\.id) == ["latest", "finished", "closed"])
+        precondition(recent.first?.name == "Amantadine" && recent.first?.source == "sms")
+        let saved = try JSONEncoder().encode(snapshot)
+        let cached = try JSONDecoder().decode(UpcomingSnapshot.self, from: saved)
+        precondition(cached.recentPrescriptions == recent)
+        let unconfirmed = payload.replacingOccurrences(of: "\"record-latest\"", with: "null")
+        try await fails(.unconfirmed) {
+            _ = try await KareyAPI(transport: Stub([(unconfirmed, 200)])).snapshot(token: token)
+        }
+    }
+
     static func main() async throws {
+        try await checkRecentPrescriptions()
         let stub = Stub([(patched, 200)])
         let snapshot = try await KareyAPI(transport: stub).snapshot(token: token)
         precondition(snapshot.pet == Pet(id: "petA", name: "Test", slug: "test-pet"))

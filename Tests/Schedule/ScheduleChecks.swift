@@ -3,7 +3,55 @@ import Foundation
 
 @main
 struct ScheduleChecks {
+    static func checkPrescriptionHistory() throws {
+        // A pre-upgrade cache uses Foundation reference dates. A stale read must stay tied
+        // to its own fetch time and pet, even when the device clock has moved on.
+        let legacy = """
+        {"petID":"a","entries":[],"cached":{"pet":{"id":"a","name":"A","slug":"a"},
+          "medications":[],"appointments":[],"fetchedAt":10000,
+          "doses":[{"id":"sms","medicationID":"9","name":"Amantadine",
+                    "givenAt":9000,"loggedAt":9010,"source":"sms"}]}}
+        """
+        var journal = try JSONDecoder().decode(DoseJournal.self, from: Data(legacy.utf8))
+        let history = journal.display!
+        precondition(history.recentPrescriptions.map(\.id) == ["sms"])
+        let now = history.fetchedAt
+        let med = Medication(id: "9", name: "Amantadine", strength: "", presentation: "capsule",
+                             perDose: nil, intervalHours: 8, asNeeded: false, lastDose: history.doses[0].givenAt,
+                             nextDue: now.addingTimeInterval(600))
+        let active = UpcomingSnapshot(pet: history.pet, medications: [med], doses: history.doses,
+                                      appointments: [], fetchedAt: now)
+        precondition(active.recentPrescriptions.isEmpty)
+        var plan = ReminderPlan()
+        plan.update(from: active, excluding: [])
+        plan.automatic = true
+        precondition(plan.schedule(now: now).count == 1)
+        plan.update(from: history, excluding: [])
+        precondition(plan.entries.isEmpty && plan.schedule(now: now).isEmpty)
+        let batch = DoseBatch(snapshot: history, now: now, calendar: .current, pending: [],
+                              failed: [], snoozed: [:], stale: false)
+        precondition(batch.available.isEmpty && batch.suggested.isEmpty)
+        precondition(journal.add(med, at: now, now: now) != nil)
+
+        // A pending medication removed on the server stays visible once for review.
+        try journal.reconcile(active)
+        precondition(journal.add(med, at: now, now: now) == nil)
+        try journal.reconcile(history)
+        precondition(journal.failed == ["9"] && journal.display?.medications == [med])
+        precondition(journal.display?.recentPrescriptions.isEmpty == true)
+        let siblingDose = Dose(id: "other", medicationID: "9", name: "Other", givenAt: now, loggedAt: now)
+        let sibling = UpcomingSnapshot(pet: Pet(id: "b", name: "B", slug: "b"), medications: [],
+                                       doses: [siblingDose], appointments: [], fetchedAt: now)
+        do {
+            try journal.reconcile(sibling)
+            fatalError("Accepted a sibling's prescription history")
+        } catch KareyAPIError.invalidResponse {}
+        precondition(journal.cached == history && sibling.recentPrescriptions == [siblingDose])
+        print("Passed cached prescription, reminder, batch, pending dose and sibling isolation checks")
+    }
+
     static func main() throws {
+        try checkPrescriptionHistory()
         let now = Date(timeIntervalSince1970: 1782230400)
         let pet = Pet(id: "test-only", name: "Example", slug: "test-pet")
         func med(_ id: Int, _ due: Int?, _ last: Int = -7200, prn: Bool = false) -> Medication {

@@ -69,6 +69,24 @@ struct Dose: Identifiable, Codable, Hashable, Sendable {
     var details: DoseDetails? = nil
     var clientKey: String? = nil
     var source: String? = nil
+    // Optional so journals saved before this field was added remain readable.
+    var officeOrInjection: Bool? = nil
+
+    static func isInjection(_ label: String?) -> Bool {
+        guard let label else { return false }
+        let words = label.lowercased().split { !$0.isLetter }
+        return words.contains { word in
+            word.hasPrefix("inject") || word.hasPrefix("subcut") ||
+            word.hasPrefix("intramuscul") || word.hasPrefix("intraven") ||
+            ["inj", "iv", "im", "sq", "sc", "subq"].contains(word)
+        }
+    }
+
+    var isHomeRecord: Bool {
+        guard officeOrInjection != true, !Self.isInjection(details?.route) else { return false }
+        let origin = (source ?? "").lowercased().filter(\.isLetter)
+        return !["clinic", "inclinic", "office", "inoffice", "hospital", "vet"].contains(origin)
+    }
 }
 
 struct Appointment: Identifiable, Codable, Hashable, Sendable {
@@ -86,6 +104,27 @@ struct UpcomingSnapshot: Codable, Hashable, Sendable {
     let appointments: [Appointment]
     let fetchedAt: Date
     var units: [String]? = nil
+
+    /// History can establish that a drug was given, never that another dose is due.
+    /// Keep these rows outside medications, which drives logging and notifications.
+    var recentPrescriptions: [Dose] {
+        let visible = Set(medications.map(\.id))
+        let cutoff = fetchedAt.addingTimeInterval(-90 * 86400)
+        var latest: [String: Dose] = [:]
+        for dose in doses where dose.givenAt >= cutoff && dose.givenAt <= fetchedAt {
+            guard !visible.contains(dose.medicationID), dose.isHomeRecord,
+                  !dose.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            if let previous = latest[dose.medicationID],
+               (previous.givenAt, previous.loggedAt, previous.id) >= (dose.givenAt, dose.loggedAt, dose.id) {
+                continue
+            }
+            latest[dose.medicationID] = dose
+        }
+        return latest.values.sorted {
+            if $0.givenAt != $1.givenAt { return $0.givenAt > $1.givenAt }
+            return ($0.name, $0.medicationID) < ($1.name, $1.medicationID)
+        }
+    }
 }
 
 struct DoseReceipt: Codable, Hashable, Sendable {

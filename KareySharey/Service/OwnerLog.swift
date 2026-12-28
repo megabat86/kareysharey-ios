@@ -68,6 +68,10 @@ struct OwnerMed: Decodable {
         return n
     }
 
+    var officeOrInjectionID: String? {
+        inClinic == true || Dose.isInjection(presentation) || Dose.isInjection(usual?.route) ? id.value : nil
+    }
+
     func medication(latest: [String: Date], scheduleProvided: Bool) throws -> Medication? {
         guard inClinic != true, manualEnd != true, done != true else { return nil }
         guard !id.value.isEmpty, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -123,12 +127,19 @@ struct OwnerLog: Decodable {
         guard let fetched = OwnerDate.parse(now), !owner.id.isEmpty, !owner.name.isEmpty,
               token.hasPrefix(owner.id + ".") else { throw KareyAPIError.invalidResponse }
         let pet = Pet(id: owner.id, name: owner.name, slug: owner.slug ?? owner.id)
-        let history = try doses.map { try $0.mapped() }.sorted { $0.givenAt > $1.givenAt }
+        let tracker = owner.care.medTracker ?? []
+        // Keep these exclusions even when the course is closed and has no schedule row.
+        let excluded = Set(tracker.compactMap(\.officeOrInjectionID))
+        let history = try doses.map { row -> Dose in
+            var dose = try row.mapped()
+            if excluded.contains(dose.medicationID) { dose.officeOrInjection = true }
+            return dose
+        }.sorted { $0.givenAt > $1.givenAt }
         var latest: [String: Date] = [:]
         for dose in history where latest[dose.medicationID] == nil {
             latest[dose.medicationID] = dose.givenAt
         }
-        let meds = try (owner.care.medTracker ?? []).compactMap {
+        let meds = try tracker.compactMap {
             try $0.medication(latest: latest, scheduleProvided: scheduleProvided)
         }
         guard Set(meds.map(\.id)).count == meds.count, Set(history.map(\.id)).count == history.count else {

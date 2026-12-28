@@ -135,6 +135,7 @@ struct NativeUpcomingView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var showingHistory = false
+    @State private var showingPrescriptions = false
     @State private var batch: DoseBatch?
 
     init(snapshot: UpcomingSnapshot, pending: [String: Date] = [:], entries: [DoseJournal.Entry] = [],
@@ -176,12 +177,16 @@ struct NativeUpcomingView: View {
         .fullScreenCover(isPresented: $showingHistory) {
             DoseHistoryReport(snapshot: snapshot)
         }
+        .sheet(isPresented: $showingPrescriptions, onDismiss: { Task { await onRefresh() } }) {
+            PrescriptionTracker()
+        }
         .sheet(item: $batch) { draft in
             GroupDoseReview(batch: draft)
         }
     }
 
     private func page(at now: Date) -> some View {
+        let prescriptions = snapshot.recentPrescriptions
         let agenda = UpcomingAgenda(snapshot: snapshot, now: now, calendar: calendar,
                                     pending: pendingIDs, failed: failed)
         let draft = DoseBatch(snapshot: snapshot, now: now, calendar: calendar, pending: pendingIDs,
@@ -198,12 +203,15 @@ struct NativeUpcomingView: View {
                 if draft.available.count > 1 && !agenda.groups.contains(where: { $0.kind == .next }) {
                     groupButton(draft).clipShape(RoundedRectangle(cornerRadius: 14))
                 }
-                if agenda.groups.isEmpty {
+                if agenda.groups.isEmpty && prescriptions.isEmpty {
                     ContentUnavailableView("No active medications", systemImage: "pills",
                                            description: Text("Medications tracked for \(snapshot.pet.name) will appear here."))
                 }
                 ForEach(agenda.groups) { group in
                     medicationGroup(group, agenda: agenda, draft: draft, now: now)
+                }
+                if !prescriptions.isEmpty {
+                    prescriptionHistory(prescriptions, now: now)
                 }
                 if !agenda.appointments.isEmpty {
                     visits(agenda.appointments, now: now)
@@ -221,6 +229,42 @@ struct NativeUpcomingView: View {
         .background(DoseTheme.canvas.ignoresSafeArea())
         .foregroundStyle(DoseTheme.ink)
         .refreshable { await onRefresh() }
+    }
+
+    private func prescriptionHistory(_ rows: [Dose], now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Recent medications", systemImage: "pills")
+                .font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Given in the last 90 days · No active schedule shown")
+                .font(.subheadline).foregroundStyle(DoseTheme.muted)
+            VStack(spacing: 0) {
+                ForEach(rows, id: \.medicationID) { dose in
+                    if dose.id != rows.first?.id { Divider().padding(.leading, 16) }
+                    Button { showingPrescriptions = true } label: {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(dose.name).font(.headline)
+                                Text("Last given \(TimeLabel.stamp(dose.givenAt, now: now, calendar: calendar, today: true))")
+                                    .font(.subheadline).foregroundStyle(DoseTheme.muted)
+                                if let details = dose.details, details.valid, !details.summary.isEmpty {
+                                    Text(details.summary).font(.subheadline).foregroundStyle(DoseTheme.muted)
+                                }
+                                Text("Medications & refills").font(.footnote.weight(.semibold))
+                                    .foregroundStyle(DoseTheme.teal)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").foregroundStyle(DoseTheme.muted)
+                        }
+                        .padding(16).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the medication and refill list for \(snapshot.pet.name)")
+                    .accessibilityIdentifier("upcoming.recentMedication")
+                }
+            }
+            .background(DoseTheme.paper)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
     }
 
     private func groupButton(_ draft: DoseBatch) -> some View {
