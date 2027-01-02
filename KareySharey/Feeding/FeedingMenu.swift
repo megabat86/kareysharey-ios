@@ -70,6 +70,21 @@ struct FeedingMenu: Codable, Equatable {
                 kcal.map { $0.isFinite && $0 > 0 && $0 * Double(meals) <= 10_000 } != false
         }
     }
+    // A new default must not turn a correctly measured earlier meal into a deficit.
+    struct PriorPortion: Codable, Equatable {
+        let until: Date
+        let grams: Double
+    }
+    private(set) var priorPortions: [PriorPortion]?
+
+    mutating func carryPortions(from old: FeedingMenu?, at now: Date, hasMeals: Bool) {
+        priorPortions = old?.priorPortions
+        guard hasMeals, let before = old?.plannedGrams, before != plannedGrams else { return }
+        var history = priorPortions ?? []
+        history.append(PriorPortion(until: now, grams: before))
+        priorPortions = history
+    }
+
     var simple: SimplePortion?
     var targetKcal: Double
     var foods: [FeedingFood]
@@ -114,6 +129,8 @@ struct FeedingMenu: Codable, Equatable {
     }
 
     var isValid: Bool {
+        guard priorPortions?.allSatisfy({ $0.grams.isFinite && $0.grams > 0 &&
+            $0.until.timeIntervalSinceReferenceDate.isFinite }) != false else { return false }
         guard (1...1440).contains(snoozeMinutes), (1...4).contains(minutes.count),
               minutes == Set(minutes).sorted(),
               minutes.allSatisfy({ (0..<1440).contains($0) }) else { return false }
@@ -208,5 +225,40 @@ struct FeedingFoodDraft: Identifiable {
             kcalPerUnit = ""
             unit = label
         }
+    }
+}
+
+extension FeedingFoodDraft {
+    /// Keep label precision even when the editable rate was rounded for display.
+    func portion(for calories: Double) -> FeedingFood? {
+        guard calories.isFinite, calories > 0, var rate = Self.number(kcalPerUnit), rate > 0 else { return nil }
+        if let source, source.unit == unit, kcalPerUnit == Self.editable(source.kcal / source.amount) {
+            rate = source.kcal / source.amount
+        }
+        let density = Self.number(gramsPerCup)
+        guard gramsPerCup.isEmpty || density != nil else { return nil }
+        let food = FeedingFood(name: name, amount: calories / rate, unit: unit, kcal: calories,
+                               gramsPerCup: density, id: id)
+        return food.isValid ? food : nil
+    }
+
+    var share: Double { source?.kcal ?? 1 }
+
+    static func daily(_ drafts: [Self], target: Double, extras: Double,
+                      shares: [UUID: Double]) -> [FeedingFood]? {
+        guard !drafts.isEmpty, (50...10_000).contains(target), extras >= 0, extras < target else { return nil }
+        let weights = drafts.map { shares[$0.id] ?? $0.share }
+        let total = weights.reduce(0, +)
+        guard total.isFinite, weights.allSatisfy({ $0 > 0 }) else { return nil }
+        let available = target - extras
+        var result = [FeedingFood]()
+        var used = 0.0
+        for (index, draft) in drafts.enumerated() {
+            let kcal = index == drafts.count - 1 ? available - used : available * (weights[index] / total)
+            guard let item = draft.portion(for: kcal) else { return nil }
+            result.append(item)
+            used += kcal
+        }
+        return result
     }
 }

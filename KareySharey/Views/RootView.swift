@@ -4,6 +4,7 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var session: Session
     @Environment(\.scenePhase) private var phase
+    @StateObject private var family = HomeFamily()
     @StateObject private var doses = DoseStore()
     @StateObject private var emergency = ERCardCache()
     @ObservedObject private var reminders = DoseReminders.shared
@@ -20,9 +21,10 @@ struct RootView: View {
     @State private var switching = false
     @State private var switchError: String?
 
+    @State private var opened = false
     var body: some View {
         TabView(selection: $tab) {
-            HomeView(showUpcoming: { tab = 1 }, showRecords: { tab = 2 }, showMeals: showMeals)
+            HomeView(family: family, showUpcoming: { tab = 1 }, showRecords: { tab = 2 }, showMeals: showMeals, showFactory: { tab = 3 })
                 .tabItem { Label("Home", systemImage: "house") }.tag(0)
             UpcomingView(showMeals: showMeals)
                 .tabItem { Label("Upcoming", systemImage: "clock") }.tag(1)
@@ -33,18 +35,33 @@ struct RootView: View {
             InAppCalculatorsView()
                 .tabItem { Label("Calculators", systemImage: "plus.forwardslash.minus") }.tag(4)
         }
+        .environment(\.currentHomeTab, tab)
+        .onAppear {
+            guard !opened else { return }
+            opened = true
+            let destination = session.destination
+            session.destination = .home
+            if destination == .meals { showMeals() }
+            else { tab = destination.rawValue }
+            openReminder()
+        }
         .safeAreaInset(edge: .top) {
             if let target = reminders.review, target.pet != session.reminderPet {
                 switchPrompt(target)
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if let saved = doses.receipt {
+            let receipts = family.receipts(selected: doses)
+            if let first = receipts.first {
+                let count = receipts.reduce(0) { $0 + $1.1.entries.count }
                 HStack {
-                    Text("\(saved.entries.count == 1 ? "Dose" : "\(saved.entries.count) doses") logged · \(saved.time.formatted(date: .abbreviated, time: .shortened))")
+                    Text("\(count == 1 ? "Dose" : "\(count) doses") logged · \(first.1.time.formatted(date: .abbreviated, time: .shortened))")
                         .font(.subheadline.weight(.medium))
                     Spacer()
-                    Button("Undo") { undoError = doses.undo(saved) }
+                    Button("Undo") {
+                        let failures = receipts.compactMap { store, receipt in store.undo(receipt) }
+                        undoError = failures.isEmpty ? nil : failures.joined(separator: "\n")
+                    }
                         .frame(minHeight: 44)
                 }
                 .padding(.horizontal).background(.regularMaterial)
@@ -158,6 +175,14 @@ struct RootView: View {
     }
 }
 
+private struct CurrentHomeTab: EnvironmentKey { static let defaultValue = 0 }
+private extension EnvironmentValues {
+    var currentHomeTab: Int {
+        get { self[CurrentHomeTab.self] }
+        set { self[CurrentHomeTab.self] = newValue }
+    }
+}
+
 /// Wraps a tab's content with the shared top bar: the pet, the ER cross and the account.
 struct Screen<Content: View>: View {
     let title: String
@@ -165,6 +190,48 @@ struct Screen<Content: View>: View {
     @EnvironmentObject private var session: Session
     @State private var showER = false
     @State private var showAccount = false
+    @Environment(\.currentHomeTab) private var currentTab
+    @State private var switching = false
+    @State private var switchFailed = false
+
+    private func swap() {
+        guard !switching else { return }
+        guard let other = session.otherPet else { showAccount = true; return }
+        let destination = Session.Destination(rawValue: currentTab) ?? .home
+        switching = true
+        Task { @MainActor in
+            defer { switching = false }
+            do { try await session.switchTo(other, opening: destination) }
+            catch { switchFailed = true }
+        }
+    }
+
+    private var petSwitcher: some View {
+        HStack(spacing: 5) {
+            Text(session.petName ?? "Your pet").lineLimit(1)
+            if switching { ProgressView().controlSize(.small) }
+            else if session.otherPet != nil { Image(systemName: "arrow.left.arrow.right").font(.caption) }
+        }
+        .font(.subheadline.bold()).foregroundStyle(Theme.ink)
+        .padding(.vertical, 5).padding(.horizontal, 12)
+        .background(Theme.card, in: Capsule())
+        .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+        .frame(minHeight: 44).contentShape(Rectangle())
+        .gesture(LongPressGesture(minimumDuration: 1.5).exclusively(before: TapGesture())
+            .onEnded { result in
+                switch result {
+                case .first: showAccount = true
+                case .second: swap()
+                }
+            })
+        .disabled(switching)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(session.petName ?? "Your pet")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint(session.otherPet.map { "Switch to \($0.name). Hold to open Account." } ?? "Open Account")
+        .accessibilityAction { swap() }
+        .accessibilityAction(named: Text("Open Account")) { showAccount = true }
+    }
 
     init(_ title: String, @ViewBuilder content: () -> Content) {
         self.title = title
@@ -179,17 +246,7 @@ struct Screen<Content: View>: View {
                 .navigationBarTitleDisplayMode(title.isEmpty ? .inline : .large)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { showAccount = true } label: {
-                        Text(session.petName ?? "Your pet")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(Theme.ink)
-                            .padding(.vertical, 5)
-                            .padding(.horizontal, 12)
-                            .background(Theme.card)
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
-                        }
-                        .accessibilityHint("Opens your account and pet switcher")
+                        petSwitcher
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button {
@@ -208,6 +265,9 @@ struct Screen<Content: View>: View {
                         }
                         .accessibilityLabel("Account")
                     }
+                }
+                .alert("Couldn’t switch pets. Try again.", isPresented: $switchFailed) {
+                    Button("OK", role: .cancel) {}
                 }
                 .sheet(isPresented: $showER) {
                     ERCardView()

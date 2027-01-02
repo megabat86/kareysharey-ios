@@ -17,6 +17,8 @@ struct FeedingSetupView: View {
     @State private var target: String
     @State private var extras: String
     @State private var foods: [FeedingFoodDraft]
+    @State private var shares = [UUID: Double]()
+    @State private var showDetails = false
     @State private var saving = false
     @State private var error: String?
 
@@ -27,6 +29,7 @@ struct FeedingSetupView: View {
         _minutes = State(initialValue: initial.minutes)
         _snooze = State(initialValue: String(initial.snoozeMinutes))
         hadFoods = !initial.foods.isEmpty
+        _showDetails = State(initialValue: initial.foods.isEmpty)
         _perMeal = State(initialValue: initial.isSimple || initial.foods.isEmpty)
         _grams = State(initialValue: initial.simple?.grams.map(FeedingFoodDraft.display) ?? "")
         _calories = State(initialValue: initial.simple?.kcal.map(FeedingFoodDraft.display) ?? "")
@@ -51,8 +54,9 @@ struct FeedingSetupView: View {
         } else {
             guard let targetKcal = FeedingFoodDraft.number(target),
                   let extrasKcal = extras.isEmpty ? 0 : FeedingFoodDraft.number(extras) else { return nil }
-            plan = FeedingMenu(targetKcal: targetKcal, foods: foods.compactMap(\.food), extrasKcal: extrasKcal)
-            guard plan.foods.count == foods.count else { return nil }
+            guard let portions = FeedingFoodDraft.daily(foods, target: targetKcal, extras: extrasKcal,
+                                                      shares: shares) else { return nil }
+            plan = FeedingMenu(targetKcal: targetKcal, foods: portions, extrasKcal: extrasKcal)
         }
         plan.minutes = minutes.sorted()
         plan.enabled = enabled
@@ -90,7 +94,6 @@ struct FeedingSetupView: View {
                 }
             }
             if !perMeal {
-                if let menu { portions(menu) }
                 dailyFoods
             }
             if let menu, menu.enabled { MealSnoozes(draft: menu) }
@@ -125,55 +128,77 @@ struct FeedingSetupView: View {
     @ViewBuilder
     private var dailyFoods: some View {
         Section {
-            numberField("Target, kcal/day", text: $target)
-            NavigationLink {
-                EnergyGuideView { target = FeedingFoodDraft.display($0) }
+            numberField("Daily target (kcal)", text: $target)
+            if let menu {
+                ForEach(menu.foods) { item in
+                    if menu.foods.count > 1 { Text(item.name).font(.headline) }
+                    LabeledContent("Per day", value: measures(item, meals: 1))
+                    LabeledContent("Per meal", value: measures(item, meals: minutes.count))
+                        .font(.headline).foregroundStyle(DoseTheme.teal)
+                }
+                if menu.extrasKcal > 0 {
+                    LabeledContent("Extras included", value: kcal(menu.extrasKcal))
+                }
+            } else if !(50...10_000).contains(FeedingFoodDraft.number(target) ?? 0) {
+                Text("Enter 50–10,000 kcal per day.").font(.footnote).foregroundStyle(Theme.sub)
+            } else if !extras.isEmpty && (FeedingFoodDraft.number(extras) ?? .infinity) >= (FeedingFoodDraft.number(target) ?? 0) {
+                Text("Extras must be less than the daily target.").foregroundStyle(Theme.alert)
+            } else {
+                Text("Check food names, calorie rates and meal times.").font(.footnote).foregroundStyle(Theme.sub)
+            }
+            DisclosureGroup(isExpanded: $showDetails) {
+                ForEach($foods) { $food in
+                    FoodFields(food: $food, removable: foods.count > 1) {
+                        let id = food.id
+                        foods.removeAll { $0.id == id }
+                    }
+                    if foods.count > 1 {
+                        let id = food.id
+                        let weight = shares[id] ?? food.share
+                        let total = foods.reduce(0.0) { $0 + (shares[$1.id] ?? $1.share) }
+                        Text(food.name + " · " + (weight / total).formatted(.percent.precision(.fractionLength(0...1))))
+                        Slider(value: Binding(get: { min(0.999, max(0.001, weight / total)) }, set: { fraction in
+                            let rest = total - weight
+                            guard rest > 0 else { return }
+                            shares[id] = fraction * rest / (1 - fraction)
+                        }), in: 0.001...0.999)
+                            .accessibilityLabel("Calorie share for " + food.name)
+                    }
+                }
+                if foods.count < 40 {
+                    Button {
+                        let added = FeedingFoodDraft()
+                        shares[added.id] = foods.reduce(0.0) { $0 + (shares[$1.id] ?? $1.share) } / Double(foods.count)
+                        foods.append(added)
+                    } label: {
+                        Label("Add food", systemImage: "plus.circle")
+                    }
+                }
+                numberField("Extras (kcal/day)", text: $extras, placeholder: "0")
+                NavigationLink {
+                    EnergyGuideView { target = FeedingFoodDraft.display($0) }
+                } label: {
+                    Label("Estimate daily calories", systemImage: "function")
+                }
             } label: {
-                Label("Estimate daily calories", systemImage: "function")
+                Text(foods.count == 1 && !foods[0].name.isEmpty ? foods[0].name + " · Details" : "Food details")
             }
-            numberField("Extras, kcal/day", text: $extras, placeholder: "0")
         } header: {
-            Text("Daily budget")
-        } footer: {
-            Text("The target includes treats, supplements and other extras. Changing it leaves food portions alone.")
-        }
-        ForEach($foods) { $food in
-            FoodFields(food: $food, removable: foods.count > 1) {
-                let id = food.id
-                foods.removeAll { $0.id == id }
-            }
-        }
-        if foods.count < 40 {
-            Button { foods.append(FeedingFoodDraft()) } label: {
-                Label("Add food", systemImage: "plus.circle")
-            }
-        }
-        if menu == nil {
-            Text("Enter a daily target of 50–10,000 kcal, complete each food and choose distinct meal times. Daily totals can be up to 10,000 kcal.")
-                .font(.footnote).foregroundStyle(Theme.sub)
+            Text("\(petName) · \(minutes.count) meals per day")
         }
     }
 
-    private func portions(_ plan: FeedingMenu) -> some View {
-        Section {
-            ForEach(plan.portions) { portion in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(portion.name).font(.headline)
-                    Text("\(portion.amount.formatted(.number.precision(.significantDigits(1...5)))) \(portion.unit) · \(kcal(portion.kcal))")
-                }
-            }
-            LabeledContent("Per meal", value: kcal(plan.foodKcal / Double(plan.minutes.count)))
-            LabeledContent("Day with extras", value: kcal(plan.totalKcal))
-            let difference = plan.totalKcal - plan.targetKcal
-            if abs(difference) >= 0.1 {
-                Text("\(kcal(abs(difference))) \(difference > 0 ? "over" : "under") the daily target")
-                    .foregroundStyle(Theme.alert)
-            }
-        } header: {
-            Text("\(petName) · Each meal · \(plan.minutes.count) per day")
-        } footer: {
-            Text("Daily foods are divided equally. Extras are counted once for the day and served separately.")
+    private func measures(_ item: FeedingFood, meals: Int) -> String {
+        func amount(_ food: FeedingFood) -> String {
+            let value = food.amount / Double(meals)
+            let shown = value.formatted(.number.precision(.fractionLength(0...2)))
+            return (value < 0.005 ? "<0.01" : shown) + " " + food.unit
         }
+        var values = [amount(item)]
+        for unit in ["g", "cups"] where item.unit != unit {
+            if let converted = item.converted(to: unit) { values.append(amount(converted)) }
+        }
+        return values.joined(separator: " · ")
     }
 
     private func kcal(_ value: Double) -> String {
@@ -244,7 +269,7 @@ private struct FoodFields: View {
     }
 
     var body: some View {
-        Section {
+        Group {
             TextField("Food name", text: $food.name).autocorrectionDisabled()
             Picker("Measure", selection: Binding(
                 get: { food.custom ? "" : food.unit },
@@ -259,7 +284,6 @@ private struct FoodFields: View {
                 TextField("Unit, e.g. scoop", text: $food.unit)
                     .textInputAutocapitalization(.never)
             }
-            numberField("Amount per day", text: $food.amount)
             numberField("kcal per \(rateUnit)", text: $food.kcalPerUnit)
             if !food.custom {
                 numberField("Grams per cup", text: $food.gramsPerCup, placeholder: "Optional")
@@ -267,10 +291,6 @@ private struct FoodFields: View {
             if removable {
                 Button("Remove food", role: .destructive, action: remove)
             }
-        } header: {
-            Text("Daily food")
-        } footer: {
-            Text("Check calories and grams per cup on the package. Planner values can be estimates. A US cup is 16 tbsp. Enter grams per cup to convert to weight. Without a conversion, switching units clears the quantities.")
         }
     }
 }

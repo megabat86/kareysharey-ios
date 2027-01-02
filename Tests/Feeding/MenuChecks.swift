@@ -118,6 +118,21 @@ enum MenuChecks {
         precondition(copy.food?.kcal == 547.4)
         copy.amount = "2"
         precondition(abs((copy.food?.kcal ?? 0) - 547.4 / 150 * 105 * 2) < 0.000001)
+        var label = FeedingFoodDraft()
+        label.name = "Food"
+        label.gramsPerCup = "100"
+        label.kcalPerUnit = "4"
+        let daily = FeedingFoodDraft.daily([label], target: 1022, extras: 30, shares: [:])!
+        var automatic = FeedingMenu(targetKcal: 1022, foods: daily, extrasKcal: 30)
+        automatic.minutes = [480, 720, 960, 1200]
+        precondition(automatic.totalKcal == 1022 && automatic.plannedGrams == 62)
+        precondition(daily[0].amount == 248 && daily[0].converted(to: "cups")?.amount == 2.48)
+        let saved = FeedingFoodDraft(daily[0])
+        precondition(FeedingFoodDraft.daily([saved], target: 800, extras: 0, shares: [:])?.first?.amount == 200)
+        let allocation = FeedingFoodDraft.daily([saved, FeedingFoodDraft(imported)], target: 900, extras: 0, shares: [saved.id: 3, imported.id: 1])!
+        precondition(allocation.map(\.kcal) == [675,225])
+        precondition(FeedingFoodDraft.daily([saved], target: 100, extras: 100, shares: [:]) == nil)
+        print("Passed target-only calculation, extras, grams, cups, saved values and mixed foods")
         print("Passed US volume conversion, food-specific density, custom units and planner precision")
     }
 }

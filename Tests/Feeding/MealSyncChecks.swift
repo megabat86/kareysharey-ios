@@ -291,6 +291,31 @@ private func checkQuickFeed() {
     var edited = a
     edited.amount = "12"
     precondition(QuickFeed.checked([edited], current: [a], at: now) == nil)
+    let previous = MealEntry(scheduled: clock(1, 9), fedAt: clock(1, 9), grams: 80, kcal: nil, note: "")
+    let excess = MealEntry(scheduled: clock(1, 13), fedAt: clock(1, 13), grams: 51, kcal: nil, note: "")
+    let under = row(pet, late, minutes: [540, 1380], history: [previous])
+    let over = row(other, late, minutes: [210, 780], history: [excess])
+    precondition(under.catchUpAmount == "120" && over.catchUpAmount == "39")
+    let both = QuickFeed.checked([under,over], current: [over,under], at: now)!
+    precondition(both.map { $0.entry?.grams } == [100,45])
+    let adjusted = QuickFeed.single(over, catchUp: true, current: [under,over], at: now)!
+    precondition(adjusted.pet == other && adjusted.entry?.grams == 39 && adjusted.scheduled == over.due)
+    precondition(QuickFeed.single(under, catchUp: true, current: [under,over], at: now)?.entry?.grams == 120)
+    precondition(QuickFeed.single(under, catchUp: true, current: [a,over], at: now) == nil)
+    precondition(QuickFeed.single(over, catchUp: true, current: [under,over,over], at: now) == nil)
+    let fed = row(other, now, minutes: [210,780], history: [excess,adjusted.entry!])
+    precondition(fed.balance == 0 && fed.nextMeal == clock(2,13) && fed.lastFed == now)
+    precondition(QuickFeed.single(over, catchUp: true, current: [under,fed], at: now) == nil)
+    precondition(QuickFeed.checked([under], current: [under,fed], at: now)?.first?.entry?.grams == 100)
+    let changed = FeedingMenu(simple: .init(grams: 55, kcal: 110))
+    var newMenu = FeedingMenu(simple: .init(grams: 62, kcal: 124))
+    newMenu.carryPortions(from: changed, at: clock(1, 20), hasMeals: true)
+    let first = FeedingTime(pet: other, name: "B", plan: MealPlan(pet: other, menu: newMenu),
+                            entries: [excess], now: clock(2, 8), calendar: cal)
+    precondition(first.balance == 4 && first.amount == "62" && first.catchUpAmount == "66")
+    let catchUp = QuickFeed.single(first, catchUp: true, current: [first], at: clock(2, 8))!
+    precondition(catchUp.entry?.grams == 66 && catchUp.entry?.kcal == 132)
+    print("Passed shared Fed, individual catch-up, first serving, plan change, stale totals and scoped retry")
     let early = row(pet, clock(1, 22, 30), minutes: [15, 720])
     precondition(early.due == clock(2, 0, 15))
     let overdue = row(pet, clock(2, 16), minutes: [480, 720, 1140])

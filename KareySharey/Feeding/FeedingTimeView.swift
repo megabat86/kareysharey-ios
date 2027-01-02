@@ -49,6 +49,10 @@ struct HomeFeedingCard: View {
         !rows.isEmpty && issues.isEmpty && rows.allSatisfy { $0.entry != nil }
     }
 
+    let refresh: Int
+    @State private var allRows: [FeedingTime] = []
+    private var members: [HomeMember] { session.homeMembers }
+
     var body: some View {
         Card {
             VStack(alignment: .leading, spacing: 10) {
@@ -65,20 +69,17 @@ struct HomeFeedingCard: View {
                     .accessibilityHint("Adjust times, portions, pets or extras.")
                 }
                 if screen == session.screenID && !session.locked {
-                    ForEach(rows) { row in
-                        HStack(alignment: .firstTextBaseline) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(row.name).font(.headline)
-                                if let due = row.scheduled {
-                                    Text("Scheduled \(mealClock(due))")
-                                        .font(.subheadline).foregroundStyle(Theme.sub)
-                                }
+                    ForEach(members) { member in
+                        Divider()
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(member.pet.name).font(.headline).accessibilityAddTraits(.isHeader)
+                            if let row = allRows.first(where: { $0.pet == member.identity }) {
+                                serving(row)
+                            } else {
+                                Text("Meal history unavailable").font(.subheadline).foregroundStyle(Theme.sub)
                             }
-                            Spacer()
-                            Text(row.amount.isEmpty ? "Edit amount" : row.amount + " " + row.unit)
-                                .monospacedDigit().fontWeight(.semibold)
                         }
-                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("home.pet." + member.id)
                     }
                     if let receipt {
                         Label(receipt, systemImage: "checkmark.circle.fill")
@@ -90,17 +91,15 @@ struct HomeFeedingCard: View {
                     }
                     if !rows.isEmpty {
                         Button { [rows] in feed(rows) } label: {
-                            Text("Fed")
-                                .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
+                            Text("Fed").font(.headline).foregroundStyle(Theme.onYellow)
+                                .frame(maxWidth: .infinity, minHeight: 48)
                                 .background(Theme.yellow, in: RoundedRectangle(cornerRadius: 14))
-                                .foregroundStyle(Theme.onYellow)
-                        }
-                        .accessibilityHint("Log the displayed portions at the current time.")
-                        .buttonStyle(.plain)
-                        .disabled(!ready)
-                        .opacity(ready ? 1 : 0.5)
-                    } else if issues.isEmpty && receipt == nil {
-                        Text("No meals due in the next two hours.").font(.subheadline).foregroundStyle(Theme.sub)
+                        }.buttonStyle(.plain).disabled(!ready).opacity(ready ? 1 : 0.5)
+                        .accessibilityHint("Log scheduled amounts for " + rows.map(\.name).joined(separator: ", "))
+                        Text("Scheduled portions · " + rows.map(\.name).joined(separator: " & "))
+                            .font(.footnote).foregroundStyle(Theme.sub)
+                    } else {
+                        Text("No meals due in the next two hours.").font(.footnote).foregroundStyle(Theme.sub)
                     }
                 }
             }
@@ -114,6 +113,7 @@ struct HomeFeedingCard: View {
                 reload()
             }
         }
+        .onChange(of: refresh) { _, _ in reload() }
         .onChange(of: session.screenID) { _, _ in reload() }
         .onChange(of: session.pets) { _, _ in
             reload()
@@ -132,7 +132,73 @@ struct HomeFeedingCard: View {
         }
         let batch = FamilyFeedings(session: session, reminders: reminders, now: Date())
         issues = batch.issues
+        allRows = batch.rows
         rows = QuickFeed.due(batch.rows)
+    }
+
+    @ViewBuilder
+    private func serving(_ row: FeedingTime) -> some View {
+        let due = rows.contains { $0.pet == row.pet }
+        let amount = row.amount.isEmpty ? "Set amount" : row.amount + " " + row.unit
+        HStack(alignment: .firstTextBaseline) {
+            Text(row.nextMeal.map { (due ? "Scheduled " : "Next ") + mealClock($0) } ?? "No upcoming meal")
+                .font(.subheadline)
+            Spacer()
+            Text(amount).font(.headline).monospacedDigit()
+        }
+        if let last = row.lastFed {
+            Text("Last fed " + mealClock(last)).font(.footnote).foregroundStyle(Theme.sub)
+        } else {
+            Text("No meals logged").font(.footnote).foregroundStyle(Theme.sub)
+        }
+        if let balance = row.balance {
+            let difference = abs(balance).formatted(.number.precision(.fractionLength(0...2)))
+            Text(abs(balance) < 0.005 ? "30 hours · On plan" :
+                    "30 hours · \(difference) g \(balance > 0 ? "under" : "over") plan")
+                .font(.subheadline).foregroundStyle(Theme.sub)
+        } else {
+            Text("30-hour catch-up unavailable · Missing weight")
+                .font(.footnote).foregroundStyle(Theme.sub)
+        }
+        let canLog = due && row.entry != nil
+        Group {
+            if let adjusted = row.catchUpAmount {
+                let label = "(30-hour catch-up · \(adjusted) g)"
+                if canLog {
+                    Button { logCatchUp(row) } label: {
+                        Text(label).font(.subheadline.bold()).foregroundStyle(Theme.blue)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(Theme.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Log \(adjusted) grams for \(row.name), 30-hour catch-up")
+                    .accessibilityIdentifier("home.catchUp." + row.id)
+                } else {
+                    Text(label).font(.subheadline.weight(.medium)).foregroundStyle(Theme.sub)
+                }
+            } else if let balance = row.balance, abs(balance) < 0.005 {
+                Text("(30-hour catch-up · \(amount))").font(.subheadline).foregroundStyle(Theme.sub)
+            } else if row.balance != nil {
+                Text("No positive catch-up portion").font(.footnote).foregroundStyle(Theme.sub)
+            }
+        }
+    }
+
+    private func logCatchUp(_ displayed: FeedingTime) {
+        guard screen == session.screenID, !session.locked else { return }
+        let now = Date()
+        let batch = FamilyFeedings(session: session, reminders: reminders, now: now)
+        guard members.contains(where: { $0.identity == displayed.pet }),
+              let row = QuickFeed.single(displayed, catchUp: true, current: batch.rows, at: now) else {
+            reload()
+            receipt = nil
+            failure = "Meal changed. Check the updated amounts. Nothing logged."
+            return
+        }
+        failure = reminders.logFeeding(row)
+        receipt = failure == nil ? "\(row.name) · \(row.amount) \(row.unit) logged at \(mealClock(now))" : nil
+        reload()
     }
 
     private func feed(_ displayed: [FeedingTime]) {

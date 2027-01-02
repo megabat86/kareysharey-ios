@@ -39,8 +39,14 @@ struct MealSnoozes: View {
     @ObservedObject private var reminders = DoseReminders.shared
     @State private var busy = false
 
+    private func matches(_ saved: FeedingMenu) -> Bool {
+        var comparable = draft
+        comparable.carryPortions(from: saved, at: Date(), hasMeals: false)
+        return comparable == saved
+    }
+
     var body: some View {
-        if let plan = reminders.mealPlan, plan.pet == session.reminderPet, plan.menu == draft {
+        if let plan = reminders.mealPlan, plan.pet == session.reminderPet, matches(plan.menu) {
             Section {
                 ForEach(plan.slots, id: \.requestID) { slot in
                     if let time = slot.occurrence(on: Date()), time <= Date(), plan.completed?.contains(time) != true {

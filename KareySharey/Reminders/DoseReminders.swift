@@ -468,10 +468,33 @@ final class DoseReminders: ObservableObject {
         Task { await reconcile() }
     }
 
+    private func canUpdate(_ pet: Pet, family: Bool) -> Bool {
+        if !family { return book.active?.matches(pet) == true }
+        #if !MEAL_TESTS || MEAL_SYNC_TESTS
+        return signedInPet == book.active && book.active?.id != pet.id &&
+            mealFamily[pet.id]?.slug == pet.slug
+        #else
+        return book.active?.id != pet.id && book.doses[pet.id]?.pet.matches(pet) == true
+        #endif
+    }
+
+    func homeSnoozes(_ pet: Pet) -> [String: Date] {
+        guard let plan = book.doses[pet.id], plan.pet.matches(pet) else { return [:] }
+        return plan.entries.compactMapValues { $0.snooze }
+    }
+
+    func syncFamily(_ snapshot: UpcomingSnapshot, excluding: Set<String>) async {
+        guard canUpdate(snapshot.pet, family: true), book.doses[snapshot.pet.id] != nil else { return }
+        var next = book
+        next.doses[snapshot.pet.id]?.update(from: snapshot, excluding: excluding)
+        commit(next, invalidating: true)
+        await reconcile()
+    }
+
     /// Save the original alerts for Undo. The durable journal is already on disk.
     @discardableResult
-    func cancel(_ ids: Set<String>, pet: Pet) -> [String: ReminderPlan.Entry] {
-        guard book.active?.matches(pet) == true, var plan = book.doses[pet.id] else { return [:] }
+    func cancel(_ ids: Set<String>, pet: Pet, family: Bool = false) -> [String: ReminderPlan.Entry] {
+        guard canUpdate(pet, family: family), var plan = book.doses[pet.id] else { return [:] }
         let removed = plan.entries.filter { ids.contains($0.key) }
         for id in ids { plan.remove(id: id) }
         var next = book
@@ -480,8 +503,8 @@ final class DoseReminders: ObservableObject {
         return removed
     }
 
-    func undo(_ removed: [String: ReminderPlan.Entry], snapshot: UpcomingSnapshot, excluding: Set<String>) {
-        guard book.active?.matches(snapshot.pet) == true, var plan = book.doses[snapshot.pet.id] else { return }
+    func undo(_ removed: [String: ReminderPlan.Entry], snapshot: UpcomingSnapshot, excluding: Set<String>, family: Bool = false) {
+        guard canUpdate(snapshot.pet, family: family), var plan = book.doses[snapshot.pet.id] else { return }
         plan.update(from: snapshot, excluding: excluding)
         for (id, old) in removed {
             guard let current = plan.entries[id], old.due == current.due, old.last == current.last else { continue }
@@ -617,6 +640,8 @@ final class DoseReminders: ObservableObject {
             guard before == book.meals[pet.id]?.menu else { return "The plan changed. Reopen Meals." }
         }
         var next = book
+        var menu = menu
+        menu.carryPortions(from: book.meals[pet.id]?.menu, at: Date(), hasMeals: !mealEntries.isEmpty)
         var plan = MealPlan(pet: pet, menu: menu, previous: book.meals[pet.id])
         if let petName, !petName.isEmpty { plan.displayName = petName }
         plan.updateCompletions(mealEntries)

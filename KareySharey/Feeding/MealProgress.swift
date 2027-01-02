@@ -41,7 +41,7 @@ struct MealProgress {
 
     // Match opposite deviations in order. Once a difference has been made up,
     // expiring just its older half must never produce a second adjustment.
-    private static func outstanding(_ entries: [MealEntry], portion: Double, now: Date) -> Double? {
+    private static func outstanding(_ entries: [MealEntry], portion: Double, prior: [FeedingMenu.PriorPortion], now: Date) -> Double? {
         let window: TimeInterval = 30 * 3600
         var open = [(time: Date, grams: Double)]()
         for entry in entries.sorted(by: { $0.fedAt < $1.fedAt }) {
@@ -51,7 +51,8 @@ struct MealProgress {
                 open.removeAll()
                 continue
             }
-            var difference = (entry.scheduled == nil ? 0 : portion) - amount
+            let target = prior.first(where: { entry.fedAt < $0.until })?.grams ?? portion
+            var difference = (entry.scheduled == nil ? 0 : target) - amount
             while let first = open.first, difference * first.grams < 0 {
                 let matched = min(abs(first.grams), abs(difference)) * (first.grams > 0 ? 1 : -1)
                 difference += matched
@@ -88,7 +89,7 @@ struct MealProgress {
 
         let times = menu?.minutes ?? []
         portion = menu?.plannedGrams
-        balance = portion.flatMap { Self.outstanding(available, portion: $0, now: now) }
+        balance = portion.flatMap { Self.outstanding(available, portion: $0, prior: menu?.priorPortions ?? [], now: now) }
         goal = portion.map { $0 * Double(times.count) }
         let done = Set(available.compactMap(\.scheduled))
         func openSlots(_ date: Date) -> [Date] {

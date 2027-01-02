@@ -9,9 +9,18 @@ struct FeedingTime: Identifiable, Equatable {
     let menu: FeedingMenu?
     let choices: [Date]
     let due: Date?
+    let lastFed: Date?
+    let nextMeal: Date?
     let completed: [Date: Date]
     let entryID = UUID()
+    let balance: Double?
     let balancedGrams: Double?
+    var catchUpAmount: String? {
+        guard unit == "g", let grams = balancedGrams, grams.isFinite, grams > 0 else { return nil }
+        let value = Self.display(grams)
+        guard value != amount, let parsed = FeedingFoodDraft.number(value), parsed > 0 else { return nil }
+        return value
+    }
     let splitGrams: Double?
     var scheduled: Date?
     var fedAt: Date
@@ -28,10 +37,12 @@ struct FeedingTime: Identifiable, Equatable {
          now: Date = Date(), calendar: Calendar = .current) {
         self.pet = pet
         self.name = name
+        lastFed = entries.map(\.fedAt).max()
         let menu = plan?.menu
         self.menu = menu
         let totals = MealProgress(menu: menu, entries: entries, now: now, calendar: calendar,
                                   original: { plan?.originalOccurrence($0) ?? $0 })
+        balance = totals.balance
         let adjust = abs(totals.balance ?? 0) >= 0.005
         balancedGrams = adjust ? totals.nextMeal : nil
         splitGrams = adjust && totals.mealsLeft > 1 ? totals.adjustedAverage : nil
@@ -70,6 +81,18 @@ struct FeedingTime: Identifiable, Equatable {
         let nearest = { (a: Date, b: Date) in abs(a.timeIntervalSince(now)) < abs(b.timeIntervalSince(now)) }
         let suggestion = candidates.min(by: nearest)
         due = suggestion
+        // The overview extends beyond the quick-log window, including tomorrow.
+        nextMeal = suggestion ?? plan?.slots.compactMap { slot -> Date? in
+            for offset in 0...1 {
+                guard let day = calendar.date(byAdding: .day, value: offset, to: now),
+                      let date = slot.occurrence(on: day, calendar: calendar),
+                      date > max(now, latestCompleted), date >= (slot.startsAt ?? .distantPast),
+                      !entries.contains(where: { $0.scheduled == (plan?.originalOccurrence(date) ?? date) })
+                else { continue }
+                return date
+            }
+            return nil
+        }.min()
         let chosen = suggestion ?? slots.min(by: nearest)
         scheduled = chosen
         included = chosen.flatMap { logged[$0] } == nil
@@ -143,6 +166,19 @@ struct FeedingTime: Identifiable, Equatable {
 enum QuickFeed {
     static func due(_ rows: [FeedingTime]) -> [FeedingTime] {
         rows.filter { $0.included && !$0.saved && $0.due != nil && $0.scheduled == $0.due }
+    }
+
+    // Validate one named pet without requiring another pet to be ready or due.
+    static func single(_ shown: FeedingTime, catchUp: Bool, current: [FeedingTime], at time: Date) -> FeedingTime? {
+        let matching = current.filter { $0.pet == shown.pet }
+        guard matching.count == 1, let fresh = matching.first,
+              var result = checked([shown], current: matching, at: time)?.first else { return nil }
+        if catchUp {
+            guard let amount = shown.catchUpAmount, amount == fresh.catchUpAmount,
+                  shown.balance == fresh.balance else { return nil }
+            result.amount = amount
+        }
+        return result.entry == nil ? nil : result
     }
 
     static func checked(_ shown: [FeedingTime], current: [FeedingTime], at time: Date) -> [FeedingTime]? {

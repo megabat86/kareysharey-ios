@@ -11,6 +11,18 @@ final class Session: ObservableObject {
     @Published private(set) var pets: [PetRef] = []
     @Published private(set) var locked = false
 
+    enum Destination: Int { case home, upcoming, records, factory, calculators, meals }
+    var destination: Destination = .home
+
+    /// Only switch directly when the other pet is unambiguous.
+    var otherPet: PetRef? {
+        guard !locked, let owner = reminderPet, pets.count == 2,
+              pets.contains(where: { $0.slug == owner.slug && $0.petID == owner.id }),
+              let other = pets.first(where: { $0.slug != owner.slug }),
+              let id = other.petID, !id.isEmpty, id != owner.id, !other.slug.isEmpty else { return nil }
+        return other
+    }
+
     private(set) var screenID = UUID()
 
     private var familyRequest = UUID()
@@ -48,7 +60,7 @@ final class Session: ObservableObject {
             self.petName = nil
         }
         familyRequest = UUID()
-        if self.token != token || oldPet != pet { screenID = UUID() }
+        if self.token != token || oldPet != pet { screenID = UUID(); destination = .home }
         self.token = token
         self.slug = slug
         if let petName { self.petName = petName }
@@ -104,7 +116,7 @@ final class Session: ObservableObject {
         }
     }
 
-    func switchTo(_ pet: PetRef, reviewing: ReminderTarget? = nil) async throws {
+    func switchTo(_ pet: PetRef, reviewing: ReminderTarget? = nil, opening: Destination = .home) async throws {
         guard let token, !locked, pets.contains(pet) else { throw CancellationError() }
         let reply: SignInReply
         do {
@@ -122,6 +134,7 @@ final class Session: ObservableObject {
             guard target == reviewing.pet, DoseReminders.shared.review == reviewing else { throw CancellationError() }
         }
         accept(token: reply.token, slug: target.slug, petName: pet.name, family: true)
+        if reminderPet == target { destination = opening }
     }
 
     /// Signed in again on this phone (asked for before deleting): keep the new sign-in and end the one it replaces.
@@ -153,6 +166,7 @@ final class Session: ObservableObject {
     }
 
     private func clear() {
+        destination = .home
         screenID = UUID()
         familyRequest = UUID()
         DoseReminders.shared.reset()

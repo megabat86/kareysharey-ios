@@ -18,11 +18,29 @@ struct IsolationChecks {
         let session = Session()
         session.adopt(token: "one.start", slug: API.first.slug, petName: API.first.name)
         await session.refreshPets()
+        precondition(session.homeMembers.map(\.id) == ["one", "two"] && session.otherPet == API.second)
+        API.wrongSwitch = true
+        let sibling = DoseStore()
+        await sibling.startSibling(API.second, in: session)
+        precondition(sibling.snapshot == nil && sibling.homeToken == nil)
+        API.wrongSwitch = false
+        await sibling.startSibling(API.second, in: session)
+        precondition(sibling.snapshot?.pet.id == "two" && session.token == "one.start")
         let first = DoseStore()
         await first.start(session)
         precondition(first.snapshot?.pet.id == "one" && !first.stale)
         await alerts.setEnabled(true, pet: session.reminderPet!)
         await snoozeBoth("one")
+        let amounts = ["shared": details, "other": details]
+        precondition(first.recordGroup(KareyAPI.meds, at: Date(), details: amounts) == nil)
+        precondition(sibling.recordGroup(KareyAPI.meds, at: Date(), details: amounts) == nil)
+        precondition(first.pending.count == 2 && sibling.pending.count == 2)
+        precondition(first.receipt!.entries.isDisjoint(with: sibling.receipt!.entries))
+        precondition(sibling.undo(sibling.receipt!) == nil && first.pending.count == 2)
+        precondition(first.undo(first.receipt!) == nil && sibling.pending.isEmpty)
+        await first.refresh()
+        await sibling.refresh()
+        print("Passed independent family dose stores, overlapping IDs, separate journals and Undo")
         let red = scheduled
         let redTimes = alerts.snoozed
         precondition(red.count == 2 && alerts.enabled)
@@ -34,7 +52,11 @@ struct IsolationChecks {
         } catch is CancellationError {}
         precondition(session.token == "one.start" && scheduled == red)
         API.wrongSwitch = false
-        try await session.switchTo(API.second)
+        try await session.switchTo(API.second, opening: .records)
+        precondition(session.destination == .records && session.otherPet == API.first)
+        precondition(sibling.homeToken == nil)
+        sibling.closeSibling()
+        JournalFile.saved.removeValue(forKey: "two")
         precondition(JournalFile.ended == ["one.start"] && scheduled == red)
         precondition(!alerts.enabled && alerts.snoozed.isEmpty)
 
