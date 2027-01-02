@@ -63,7 +63,7 @@ final class DoseReminders: ObservableObject {
     private let capacityError = "Too many reminders for this iPhone. Check Upcoming and reduce scheduled alerts."
     private let permissionError = "Allow notifications for KareySharey in Settings to get reminders."
 
-    // A session owns at most one writer. Never persist a token, and recheck
+    // Each pet has one writer. Never persist a sibling token, and recheck
     // the selected pet after every suspension, including a same-pet sign-in.
     @Published private(set) var syncingMeals = false
     @Published private(set) var mealSyncIssue: String?
@@ -74,6 +74,13 @@ final class DoseReminders: ObservableObject {
     private var syncAgain = false
 
     private func stopMealSync() {
+        #if !MEAL_TESTS || MEAL_SYNC_TESTS
+        for task in siblingTasks.values { task.cancel() }
+        siblingTasks = [:]
+        mealFamily = [:]
+        siblingAgain = []
+        siblingMealIssues = [:]
+        #endif
         mealTask?.cancel()
         mealTask = nil
         syncingMeals = false
@@ -123,27 +130,10 @@ final class DoseReminders: ObservableObject {
                 syncAgain = false
                 do {
                     try current()
-                    let file = try history(pet.id)
-                    let snapshot = try await mealRecords.read(pet: pet, token: token)
-                    try current()
-                    var changes = try file.reconcile(snapshot.documents, preferServer: accept)
+                    let choices = accept
                     accept.removeAll()
-                    try publishMeals(file, for: pet)
-                    for key in changes.writes {
-                        try current()
-                        try await mealRecords.write(key: key, document: changes.target[key],
-                                                    snapshot: snapshot, pet: pet, token: token)
-                    }
-                    if !changes.writes.isEmpty {
-                        try current()
-                        let check = try await mealRecords.read(pet: pet, token: token)
-                        try current()
-                        // Even a successful PUT/DELETE may have affected zero rows.
-                        guard changes.writes.allSatisfy({ check.documents[$0] == changes.target[$0] })
-                        else { throw MealRecords.Issue.unverified }
-                        changes = try file.reconcile(check.documents)
-                        try publishMeals(file, for: pet)
-                    }
+                    let changes = try await exchangeMeals(pet, token: token, preferServer: choices, current: current)
+                    try current()
                     mealConflicts = changes.conflicts
                     if !mealConflicts.isEmpty { throw MealRecords.Issue.changed }
                     if !changes.writes.isEmpty && !syncAgain { throw MealRecords.Issue.unverified }
@@ -158,16 +148,167 @@ final class DoseReminders: ObservableObject {
         }
     }
 
+    private func exchangeMeals(_ pet: ReminderPet, token: String, preferServer: Set<String> = [],
+                               current: @MainActor () throws -> Void) async throws -> MealHistory.Changes {
+        try current()
+        let file = try history(pet.id)
+        let snapshot = try await mealRecords.read(pet: pet, token: token)
+        try current()
+        var changes = try file.reconcile(snapshot.documents, preferServer: preferServer)
+        try publishMeals(file, for: pet)
+        for key in changes.writes {
+            try current()
+            try await mealRecords.write(key: key, document: changes.target[key],
+                                        snapshot: snapshot, pet: pet, token: token)
+        }
+        if !changes.writes.isEmpty {
+            try current()
+            let check = try await mealRecords.read(pet: pet, token: token)
+            try current()
+            // Even a successful PUT/DELETE may have affected zero rows.
+            guard changes.writes.allSatisfy({ check.documents[$0] == changes.target[$0] })
+            else { throw MealRecords.Issue.unverified }
+            changes = try file.reconcile(check.documents)
+            try publishMeals(file, for: pet)
+        }
+        return changes
+    }
+
+    // A signed-in family lookup authorizes the local views. A fresh switch
+    // authorizes each cloud synchronization without changing the open pet.
+    private var mealFamily = [String: PetRef]()
+    @Published private var siblingTasks = [String: Task<Void, Never>]()
+    var syncingSiblingIDs: [String] { siblingTasks.keys.sorted() }
+    @Published private(set) var siblingMealIssues = [String: String]()
+    private var siblingAgain = Set<String>()
+
+    private func canLog(_ pet: ReminderPet) -> Bool {
+        guard let owner = signedInPet, owner == book.active else { return false }
+        if pet.id == owner.id { return pet == owner }
+        return mealFamily[pet.id]?.slug == pet.slug
+    }
+
+    func feedingTime(pet: ReminderPet, name: String, now: Date) throws -> FeedingTime {
+        guard canLog(pet) else { throw MealRecords.Issue.invalid }
+        let file = try history(pet.id)
+        let plan = book.meals[pet.id]
+        guard try file.loadMenu() == plan?.menu, plan == nil || plan?.pet == pet else {
+            throw MealRecords.Issue.changed
+        }
+        return FeedingTime(pet: pet, name: name, plan: plan, entries: try file.load(), now: now)
+    }
+
+    func logFeeding(_ row: FeedingTime) -> String? {
+        let pet = row.pet
+        guard canLog(pet), let entry = row.entry else { return "Check the pet, portion and feeding time." }
+        let plan = book.meals[pet.id]
+        guard plan?.menu == row.menu, plan == nil || plan?.pet == pet,
+              entry.scheduled.map({ plan?.completed?.contains($0) != true }) ?? true else {
+            return "This meal changed. Reopen Feeding time."
+        }
+        if pet == book.active {
+            return changeMeals(pet) { file in
+                guard try file.loadMenu() == row.menu else { throw MealRecords.Issue.changed }
+                return try file.save(entry, replacing: nil, family: true)
+            }
+        }
+        do {
+            let file = try history(pet.id)
+            guard try file.loadMenu() == row.menu else { throw MealRecords.Issue.changed }
+            let entries = try file.save(entry, replacing: nil, family: true)
+            updateMealAlerts(pet, entries: entries)
+            syncSibling(pet)
+            return nil
+        } catch { return error.localizedDescription }
+    }
+
+    private func updateMealFamily(_ pets: [PetRef]) {
+        var next = [String: PetRef]()
+        if let owner = signedInPet, pets.contains(where: { $0.slug == owner.slug && $0.petID == owner.id }) {
+            for ref in pets {
+                guard let id = ref.petID, !id.isEmpty, !ref.slug.isEmpty, id != owner.id,
+                      pets.filter({ $0.petID == id || $0.slug == ref.slug }).count == 1 else { continue }
+                next[id] = ref
+            }
+        }
+        for (id, old) in mealFamily where next[id]?.slug != old.slug {
+            siblingTasks[id]?.cancel()
+            siblingTasks[id] = nil
+            siblingMealIssues[id] = nil
+            siblingAgain.remove(id)
+        }
+        mealFamily = next
+        for (id, ref) in next where siblingTasks[id] == nil {
+            if (try? history(id).needsFamilySync) == true {
+                syncSibling(ReminderPet(id: id, slug: ref.slug))
+            }
+        }
+    }
+
+    func refreshFeedings() {
+        if !syncingMeals { requestMealSync() }
+        for (id, ref) in mealFamily where siblingTasks[id] == nil {
+            syncSibling(ReminderPet(id: id, slug: ref.slug))
+        }
+    }
+
+    private func syncSibling(_ pet: ReminderPet) {
+        guard canLog(pet), pet != book.active, let ownerToken = Keychain.get("token") else { return }
+        let id = pet.id
+        if siblingTasks[id] != nil { siblingAgain.insert(id); return }
+        let context = selection
+        let records = mealRecords
+        siblingTasks[id] = Task {
+            defer {
+                if context == selection && !Task.isCancelled {
+                    siblingTasks[id] = nil
+                    if siblingAgain.remove(id) != nil { syncSibling(pet) }
+                }
+            }
+            @MainActor func current() throws {
+                guard context == selection, !Task.isCancelled, canLog(pet), pet != book.active,
+                      Keychain.get("token") == ownerToken else { throw CancellationError() }
+            }
+            do {
+                try current()
+                let session: SignInReply = try await API.send("POST", "/api/owner/switch",
+                    body: ["slug": pet.slug], token: ownerToken, transport: records.transport)
+                guard session.token != ownerToken, session.slug == pet.slug,
+                      ReminderPet(token: session.token, slug: session.slug) == pet else { throw MealRecords.Issue.invalid }
+                // Revoke only our short-lived sibling session, even after task cancellation.
+                defer {
+                    Task {
+                        let _: OkReply? = try? await API.send("POST", "/api/owner/signout",
+                            body: [:], token: session.token, transport: records.transport)
+                    }
+                }
+                try current()
+                let changes = try await exchangeMeals(pet, token: session.token, current: current)
+                try current()
+                if !changes.conflicts.isEmpty { throw MealRecords.Issue.changed }
+                if !changes.writes.isEmpty && !siblingAgain.contains(id) { throw MealRecords.Issue.unverified }
+                siblingMealIssues[id] = nil
+            } catch {
+                guard context == selection, !Task.isCancelled else { return }
+                siblingMealIssues[id] = (error as? LocalizedError)?.errorDescription ?? MealRecords.Issue.offline.errorDescription
+            }
+            await reconcile()
+        }
+    }
+
     private func publishMeals(_ file: MealHistory, for pet: ReminderPet) throws {
         let entries = try file.load()
         let saved = try file.loadMenu()
-        mealImportAvailable = try file.needsImport()
-        guard entries != mealEntries || menu != saved else { return }
-        mealEntries = entries
+        if pet == book.active {
+            mealImportAvailable = try file.needsImport()
+            guard entries != mealEntries || menu != saved else { return }
+            mealEntries = entries
+        }
         var next = book
         if let saved {
             var plan = MealPlan(pet: pet, menu: saved, previous: book.meals[pet.id])
-            plan.displayName = plan.displayName ?? UserDefaults.standard.string(forKey: "ks.petName")
+            let name = pet == book.active ? UserDefaults.standard.string(forKey: "ks.petName") : mealFamily[pet.id]?.name
+            plan.displayName = plan.displayName ?? name
             plan.updateCompletions(entries)
             next.meals[pet.id] = plan
         } else {
@@ -292,6 +433,9 @@ final class DoseReminders: ObservableObject {
         guard Keychain.get("token") == token, signedInPet == book.active else { return }
         var next = book
         next.retain(pets)
+        #if !MEAL_TESTS || MEAL_SYNC_TESTS
+        updateMealFamily(pets)
+        #endif
         // Only the authenticated family reply can restore sibling plans.
         for ref in pets {
             guard let id = ref.petID, !id.isEmpty, !ref.slug.isEmpty else { continue }
@@ -438,22 +582,26 @@ final class DoseReminders: ObservableObject {
             requestMealSync()
             mealEntries = entries
             mealHistoryError = nil
-            guard var plan = book.meals[pet.id] else { return nil }
-            plan.updateCompletions(entries)
-            for slot in plan.slots {
-                for due in plan.completed ?? [] where slot.occurrence(on: due) == due {
-                    center.remove([slot.datedID(due), slot.datedID(due, primary: true)])
-                    if Calendar.current.isDateInToday(due) {
-                        center.clearDelivered([slot.requestID])
-                    }
-                }
-            }
-            var next = book
-            next.meals[pet.id] = plan
-            commit(next, invalidating: true)
-            Task { await reconcile() }
+            updateMealAlerts(pet, entries: entries)
             return nil
         } catch { return error.localizedDescription }
+    }
+
+    private func updateMealAlerts(_ pet: ReminderPet, entries: [MealEntry]) {
+        guard var plan = book.meals[pet.id] else { return }
+        plan.updateCompletions(entries)
+        for slot in plan.slots {
+            for due in plan.completed ?? [] where slot.occurrence(on: due) == due {
+                center.remove([slot.datedID(due), slot.datedID(due, primary: true)])
+                if Calendar.current.isDateInToday(due) {
+                    center.clearDelivered([slot.requestID])
+                }
+            }
+        }
+        var next = book
+        next.meals[pet.id] = plan
+        commit(next, invalidating: true)
+        Task { await reconcile() }
     }
 
     func saveMeal(_ menu: FeedingMenu, pet: ReminderPet, petName: String? = nil) async -> String? {

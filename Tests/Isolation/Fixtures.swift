@@ -72,7 +72,7 @@ struct KareyAPI {
         try await Self.duringEdit?()
     }
     func addMedication(token: String, name: String, strength: String, presentation: String,
-                       hours: Double?, firstDue: Date?, usual: DoseDetails, key: String) async throws -> String {
+                       hours: Double?, firstDue: Date?, usual: DoseDetails, key: String, start: Date? = nil) async throws -> String {
         fatalError("Unexpected medication creation")
     }
     func logDose(token: String, medicationID: String, givenAt: Date, key: String,

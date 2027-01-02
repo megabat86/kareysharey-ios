@@ -59,6 +59,13 @@ struct MealLogView: View {
         let history = reminders.mealEntries.filter { Calendar.current.isDate($0.fedAt, inSameDayAs: day) }
         return List {
             Section {
+                NavigationLink {
+                    FeedingTimeView()
+                } label: {
+                    Label("Feeding time", systemImage: "fork.knife").font(.headline)
+                }
+            }
+            Section {
                 DatePicker("History", selection: $day, in: ...Date(), displayedComponents: .date)
                 if !today { Button("Back to today") { day = Date() } }
                 if let latest = reminders.mealEntries.first, today {

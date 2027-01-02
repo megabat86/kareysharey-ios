@@ -94,7 +94,52 @@ private struct ServiceChecks {
         }
     }
 
+    static func inventoryChecks() async throws {
+        let start = OwnerDate.parse("2027-01-02T12:00:00Z")!
+        let late = start.addingTimeInterval(5400)
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let clock = PrescriptionInventory.clock(start, hours: 12, now: late, calendar: utc)!
+        precondition(clock.start == start && clock.next == start.addingTimeInterval(43200))
+        precondition(PrescriptionInventory.clock(start, hours: 0) == nil)
+        let payload = """
+        {"pet":{"id":"petA","name":"Test","care":{"medTracker":[
+         {"id":1,"name":"Example","strength":"100 mg","presentation":"Tablet","perDose":1,"dosesGiven":32,
+          "lastDose":"\(stamp)","firstDue":"\(later)","manualEnd":true,"endDate":"2026-12-01","scriptSeen":["abc"]},
+         {"id":2,"name":"Clinic","inClinic":true},{"id":3,"name":"Shot","presentation":"Injection"},
+         {"id":4,"name":"Liquid","presentation":"Solution","onHand":23,"countedAtDose":32,"dosesGiven":33,"perDose":0.5,"refills":0}
+        ]}},"recentLogs":[{"med_id":5,"name":"From history","given_at":"\(stamp)"}]}
+        """
+        let stub = Stub([(payload,200),("{\"ok\":true}",200),("{}",409)])
+        let client = InventoryClient(transport:stub)
+        let book = try await client.read(token:token)
+        precondition(Set(book.items.map(\.id)) == ["1","4","5"])
+        precondition(book.items.first { $0.id == "4" }?.onHand == 22.5)
+        let count = PrescriptionInventory.Change(strength:"100 mg",form:"Tablet",perDose:0.5,onHand:23,refills:0)
+        typealias Row = PrescriptionInventory.Row
+        func first(_ data: Data) throws -> Row {
+            let result = try JSONSerialization.jsonObject(with:data) as! Row
+            let after = result["after"] as! Row
+            return (after["medTracker"] as! [Row])[0]
+        }
+        let held = try first(book.payload(for:"1",change:count))
+        precondition(held["manualEnd"] as? Bool == true && held["reactivatedAt"] == nil)
+        var resume = count
+        resume.restore = true
+        try await client.save(book,id:"1",change:resume,token:token)
+        let requests = await stub.history()
+        let updated = try first(requests[1].httpBody!)
+        precondition(updated["qty"] as? Int == 78 && updated["onHand"] as? Int == 23)
+        precondition(updated["refills"] as? Int == 0 && updated["manualEnd"] as? Bool == false)
+        precondition(updated["dosesGiven"] as? Int == 32 && updated["lastDose"] as? String == stamp)
+        precondition(updated["scriptSeen"] as? [String] == ["abc"] && updated["id"] as? Int == 1)
+        try await fails(.unauthorized) { try await client.save(book,id:"1",change:count,token:"petB.session") }
+        try await fails(.rejected(409)) { try await client.save(book,id:"1",change:count,token:token) }
+        print("Passed inventory counts, half units, zero refills, resumed IDs, time anchors and stale/sibling guards")
+    }
+
     static func main() async throws {
+        try await inventoryChecks()
         try await checkRecentPrescriptions()
         let stub = Stub([(patched, 200)])
         let snapshot = try await KareyAPI(transport: stub).snapshot(token: token)

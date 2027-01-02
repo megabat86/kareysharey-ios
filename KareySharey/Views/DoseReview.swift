@@ -18,6 +18,7 @@ struct DoseReview: View {
     @State private var prompt: Prompt?
     @State private var draft: DoseDraft
     @State private var editing = false
+    @State private var inventory = false
     @State private var settingsSaved = false
 
     private enum Prompt: Identifiable {
@@ -72,6 +73,10 @@ struct DoseReview: View {
                         if let time = store.pending[med.id] {
                             pending(time)
                         } else if unchanged {
+                            Button { inventory = true } label: {
+                                Label("Edit inventory & refills", systemImage: "pills")
+                                    .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                            }.foregroundStyle(teal).disabled(busy)
                             Button { editing = true } label: {
                                 Label("Edit usual dose & schedule", systemImage: "slider.horizontal.3")
                                     .font(.subheadline.weight(.semibold))
@@ -119,6 +124,11 @@ struct DoseReview: View {
                 guard let pet = store.snapshot?.pet else { dismiss(); return }
                 petID = pet.id
                 openedPending = store.pending[med.id]
+            }
+            .sheet(isPresented: $inventory, onDismiss: {
+                if !unchanged { dismiss() }
+            }) {
+                PrescriptionTracker(selectedID: med.id)
             }
             .sheet(isPresented: $editing, onDismiss: {
                 if settingsSaved { dismiss() }

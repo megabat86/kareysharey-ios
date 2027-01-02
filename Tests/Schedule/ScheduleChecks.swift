@@ -81,6 +81,16 @@ struct ScheduleChecks {
         let mixedBatch = DoseBatch(snapshot: mixed, now: now, calendar: .current, pending: [],
                                    failed: [], snoozed: [:], stale: false)
         precondition(mixedBatch.suggested == ["10", "11", "13"])
+        let past = snapshot([med(20,-5400,-43800), med(21,-6500,-45000), med(22,-7200,-45900),
+                             med(23,0), med(24,nil,prn:true), med(25,-6000,-40100)])
+        let late = UpcomingAgenda(snapshot: past, now: now, calendar: .current, pending: ["25"], failed: [])
+        let round = late.groups.first { $0.kind == .overdue }!
+        func lateBatch(_ stale: Bool) -> DoseBatch {
+            DoseBatch(snapshot: past, now: now, calendar: .current, pending: ["25"], failed: [],
+                      snoozed: ["22": now.addingTimeInterval(600)], stale: stale, reviewing: round)
+        }
+        precondition(lateBatch(false).suggested == ["20","21"])
+        precondition(lateBatch(true).suggested.isEmpty)
         precondition(mixedBatch.caution(eight, at: now) == "43 min earlier than scheduled")
         let after = UpcomingAgenda(snapshot: mixed, now: now.addingTimeInterval(2700),
                                    calendar: .current, pending: [], failed: [])

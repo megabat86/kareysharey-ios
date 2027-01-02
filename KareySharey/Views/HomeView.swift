@@ -16,6 +16,26 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     if let current = store.snapshot {
                         HomePhoto(pet: current.pet, refresh: photoRefresh).id(current.pet.id)
+                    }
+                    NavigationLink {
+                        FeedingTimeView()
+                    } label: {
+                        HStack {
+                            Label("Feeding time", systemImage: "fork.knife")
+                                .font(.headline)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                        }
+                        .padding(.horizontal, 16).frame(minHeight: 50)
+                        .background(Theme.yellow, in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(Theme.onYellow)
+                    }
+                    .buttonStyle(.plain)
+                    if !reminders.siblingMealIssues.isEmpty || reminders.mealSyncIssue != nil {
+                        Button("Meals waiting to sync · Retry") { reminders.refreshFeedings() }
+                            .font(.subheadline).foregroundStyle(Theme.alert)
+                    }
+                    if let current = store.snapshot {
                         if store.stale {
                             Label("Saved schedule · Open Upcoming to refresh", systemImage: "icloud.slash")
                         }

@@ -93,17 +93,22 @@ struct DoseBatch: Identifiable {
     let suggested: Set<String>
 
     init(snapshot: UpcomingSnapshot, now: Date, calendar: Calendar, pending: Set<String>,
-         failed: Set<String>, snoozed: [String: Date], stale: Bool) {
+         failed: Set<String>, snoozed: [String: Date], stale: Bool,
+         reviewing group: UpcomingAgenda.Group? = nil) {
         self.snapshot = snapshot
         let agenda = UpcomingAgenda(snapshot: snapshot, now: now, calendar: calendar,
                                     pending: pending, failed: failed)
         available = agenda.groups.filter {
             [.overdue, .next, .later, .asNeeded, .paused].contains($0.kind)
         }.flatMap(\.medications)
-        let next = agenda.groups.first { $0.kind == .next }?.medications ?? []
+        // Review only the section the owner tapped. A late section must never
+        // silently include the next, unrelated round of medication.
+        let next = group?.medications ?? agenda.groups.first { $0.kind == .next }?.medications ?? []
+        let eligibleIDs = Set(available.map(\.id))
+        let overdue = group?.kind == .overdue
         suggested = Set(next.compactMap { med -> String? in
-            guard !stale, !med.isPaused, !med.asNeeded, let due = med.nextDue,
-                  abs(due.timeIntervalSince(now)) <= 3600,
+            guard !stale, eligibleIDs.contains(med.id), !med.isPaused, !med.asNeeded, let due = med.nextDue,
+                  overdue ? due <= now : abs(due.timeIntervalSince(now)) <= UpcomingAgenda.window,
                   (snoozed[med.id] ?? .distantPast) <= now,
                   now.timeIntervalSince(agenda.mostRecent[med.id] ?? .distantPast) >= 3600
             else { return nil }
