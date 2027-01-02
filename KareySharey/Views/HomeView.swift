@@ -10,15 +10,9 @@ struct HomeView: View {
     @ObservedObject private var reminders = DoseReminders.shared
     @EnvironmentObject private var session: Session
     @EnvironmentObject private var store: DoseStore
-    @Environment(\.scenePhase) private var phase
     @State private var photoRefresh = 0
     @State private var routing = false
     @State private var issue: String?
-
-    private struct RefreshKey: Equatable {
-        let phase: ScenePhase
-        let members: [HomeMember]
-    }
 
     var body: some View {
         Screen("") {
@@ -40,13 +34,6 @@ struct HomeView: View {
                 .foregroundStyle(Theme.ink)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
-            }
-            .task(id: RefreshKey(phase: phase, members: session.homeMembers)) {
-                guard phase == .active else { return }
-                while !Task.isCancelled {
-                    await family.refresh(session)
-                    do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
-                }
             }
             .refreshable {
                 await session.refreshPets()
@@ -158,8 +145,9 @@ private struct HomeDetails: View {
 }
 
 @MainActor
-private struct HomeMedications: View {
+struct HomeMedications: View {
     @ObservedObject var family: HomeFamily
+    var didLog: (() -> Void)? = nil
     let details: (HomeMember) -> Void
     @EnvironmentObject private var session: Session
     @EnvironmentObject private var store: DoseStore
@@ -252,6 +240,7 @@ private struct HomeMedications: View {
                 }
                 saved.append((source, receipt))
             }
+            if !saved.isEmpty { didLog?() }
         }
     }
 }

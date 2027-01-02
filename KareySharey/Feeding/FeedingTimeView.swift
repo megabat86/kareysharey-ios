@@ -50,6 +50,7 @@ struct HomeFeedingCard: View {
     }
 
     let refresh: Int
+    var didLog: (() -> Void)? = nil
     @State private var allRows: [FeedingTime] = []
     private var members: [HomeMember] { session.homeMembers }
 
@@ -197,6 +198,7 @@ struct HomeFeedingCard: View {
             return
         }
         failure = reminders.logFeeding(row)
+        if failure == nil { didLog?() }
         receipt = failure == nil ? "\(row.name) · \(row.amount) \(row.unit) logged at \(mealClock(now))" : nil
         reload()
     }
@@ -218,6 +220,7 @@ struct HomeFeedingCard: View {
         }
         receipt = saved.isEmpty ? nil : saved.joined(separator: ", ") + " fed at " + mealClock(now)
         failure = errors.isEmpty ? nil : errors.joined(separator: "\n")
+        if errors.isEmpty && !saved.isEmpty { didLog?() }
         reload()
     }
 }

@@ -2,6 +2,7 @@ import SwiftUI
 
 @MainActor
 struct RootView: View {
+    @Binding var widgetReview: CareRoute?
     @EnvironmentObject private var session: Session
     @Environment(\.scenePhase) private var phase
     @StateObject private var family = HomeFamily()
@@ -80,6 +81,40 @@ struct RootView: View {
             }
             return .handled
         })
+        .sheet(item: $widgetReview, onDismiss: openReminder) { route in
+            NavigationStack {
+                ScrollView {
+                    if route == .meal {
+                        HomeFeedingCard(refresh: 0, didLog: { widgetReview = nil })
+                    } else {
+                        HomeMedications(family: family, didLog: { widgetReview = nil }) { member in
+                            widgetReview = nil
+                            if member.selected {
+                                tab = 1
+                            } else if let pet = session.pets.first(where: {
+                                $0.petID == member.id && $0.slug == member.pet.slug
+                            }) {
+                                Task { try? await session.switchTo(pet, opening: .upcoming) }
+                            }
+                        }
+                    }
+                }
+                .padding().background(Theme.ground)
+                .navigationTitle(route == .meds ? "Review meds" : "Review meal")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { widgetReview = nil }
+                    }
+                }
+            }
+            .task {
+                await session.refreshPets()
+                reminders.refreshFeedings()
+                await doses.refresh()
+                await family.refresh(session)
+            }
+        }
         .sheet(item: $meal, onDismiss: openReminder) { route in
             NavigationStack { MealLogView(pet: route.pet, scheduled: route.scheduled) }
         }
@@ -92,6 +127,7 @@ struct RootView: View {
         .sheet(item: $groupReview, onDismiss: openReminder) { batch in
             GroupDoseReview(batch: batch).environmentObject(doses)
         }
+        .modifier(CareUpdates(family: family, doses: doses, reminders: reminders))
         .environmentObject(doses)
         .environmentObject(emergency)
         .task(id: phase) {
@@ -111,6 +147,9 @@ struct RootView: View {
                 }
                 await doses.refresh()
             }
+        }
+        .onChange(of: doses.selection?.id) { _, id in
+            if id != nil { widgetReview = nil }
         }
         .onChange(of: reminders.review, initial: true) { _, _ in
             switchError = nil
@@ -150,7 +189,7 @@ struct RootView: View {
     }
 
     private func openReminder() {
-        guard phase == .active, meal == nil, calculator == nil, doses.selection == nil, groupReview == nil,
+        guard phase == .active, widgetReview == nil, meal == nil, calculator == nil, doses.selection == nil, groupReview == nil,
               let target = reminders.review, !session.locked, session.reminderPet == target.pet,
               reminders.isCurrent(target.requestID) else { return }
         if target.kind == .meal {

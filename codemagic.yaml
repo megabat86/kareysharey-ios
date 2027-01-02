@@ -17,16 +17,21 @@ workflows:
     integrations:
       app_store_connect: CodemagicKareySharey   # the App Store Connect API key as named in Codemagic
     environment:
-      ios_signing:            # named explicitly: ks_appstore_siwa is the profile regenerated with Sign in with Apple (11/29/26)
-        provisioning_profiles:
-          - ks_appstore_siwa
-        certificates:
-          - ks_distribution
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.kareysharey.app
       vars:
         XCODE_PROJECT: "KareySharey.xcodeproj"
         XCODE_SCHEME: "KareySharey"
       xcode: latest
     scripts:
+      - name: Check widget and review links
+        script: |
+          set -e
+          sh Tests/Widget/check.sh
+          xcrun --sdk iphoneos swiftc -typecheck -parse-as-library -swift-version 5 -application-extension \
+            -target arm64-apple-ios17.0 -module-name CareWidget \
+            KareySharey/Widget/CareSnapshot.swift Widgets/*.swift
       - name: Install XcodeGen
         script: brew install xcodegen
       - name: Stamp the build number
@@ -37,6 +42,8 @@ workflows:
         script: python3 Tests/Packaging/check_release.py stamp
       - name: Match reminder capabilities to the installed App Store profile
         script: python3 Tests/Packaging/notification_signing.py
+      - name: Check app and widget profiles
+        script: python3 Tests/Packaging/widget_signing.py
       - name: Generate the Xcode project
         script: xcodegen generate
       - name: Apply signing profiles
@@ -49,8 +56,10 @@ workflows:
           python3 Tests/Packaging/check_release.py verify
           mkdir -p build/verified
           mv build/ios/ipa/*.ipa build/verified/
+          cp .widget-build build/verified/widget-status.txt
     artifacts:
       - build/verified/*.ipa
+      - build/verified/widget-status.txt
       - /tmp/xcodebuild_logs/*.log
     publishing:
       app_store_connect:

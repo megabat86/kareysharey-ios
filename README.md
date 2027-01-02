@@ -95,3 +95,11 @@ Save downloads the original for Photos or Files. The app asks for add-only Photo
 
     swiftc -swift-version 5 KareySharey/Service/*.swift KareySharey/Views/FactoryLanguage.swift KareySharey/Views/FactoryArchive.swift Tests/Factory/CaptionChecks.swift -o /tmp/factory-checks
     /tmp/factory-checks
+
+## Meals & meds widget
+
+The small family opens medication or meal review. Medium and large show a timestamped summary from the last app sync. A link never writes a dose or meal. Review the current pets and amounts in the app, then tap the logging button. The shared snapshot contains display fields only, expires after 24 hours, and clears at sign-out.
+
+The app ID com.kareysharey.app and widget ID com.kareysharey.app.CareWidget both need the App Group group.com.kareysharey.app. Install App Store profiles for both identifiers in Codemagic. The build writes widget-status.txt with included or omitted. When the profiles are missing the shared grant, the export is app-only. The release check verifies the widget extension and review URL scheme in included builds.
+
+Run sh Tests/Widget/check.sh and python3 -B -m unittest discover -s Tests/Packaging. On a signed device, test both links in each size with the app open and after a cold unlock. Cancel must leave both histories untouched. Check an individual catch-up, a shared feeding, a dose and Undo, a removed pet, and sign-out.

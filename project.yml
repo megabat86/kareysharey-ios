@@ -16,9 +16,21 @@ targets:
     platform: iOS
     sources:
       - KareySharey
+    info:
+      path: Generated/App-Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleURLTypes:
+          - CFBundleURLName: com.kareysharey.app.review
+            CFBundleURLSchemes: [kareysharey]
+    dependencies:
+      - target: CareWidget
+        embed: true
     entitlements:            # Codemagic matches notification capabilities to its installed profile before XcodeGen.
       path: KareySharey/KareySharey.entitlements
       properties:
+        com.apple.security.application-groups: [group.com.kareysharey.app]
         com.apple.developer.applesignin: [Default]
         com.apple.developer.usernotifications.time-sensitive: true
     settings:
@@ -35,6 +47,31 @@ targets:
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.lifestyle
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+  CareWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widgets
+      - KareySharey/Widget/CareSnapshot.swift
+    info:
+      path: Generated/Widget-Info.plist
+      properties:
+        CFBundleDisplayName: KareySharey
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Generated/CareWidget.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.kareysharey.app]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kareysharey.app.CareWidget
+        PRODUCT_NAME: CareWidget
+        SKIP_INSTALL: "YES"
+        APPLICATION_EXTENSION_API_ONLY: "YES"
         TARGETED_DEVICE_FAMILY: "1"
 schemes:
   KareySharey:

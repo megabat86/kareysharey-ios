@@ -37,7 +37,7 @@ def contains(data, literal):
     return any(literal.encode(codec) in data for codec in ("utf-8", "utf-16-le", "utf-16-be"))
 
 
-def verify(folder, head, number):
+def verify(folder, head, number, widget=False):
     packages = list(folder.glob("*.ipa"))
     require(len(packages) == 1, "Expected exactly one exported IPA")
     with ZipFile(packages[0]) as ipa:
@@ -52,6 +52,19 @@ def verify(folder, head, number):
         path = plists[0].removesuffix("Info.plist") + executable
         require(names.count(path) == 1, "Expected a single main executable")
         binary = ipa.read(path)
+        if widget:
+            require(any("kareysharey" in entry.get("CFBundleURLSchemes", [])
+                        for entry in info.get("CFBundleURLTypes", [])), "Missing widget URL scheme")
+            widget_path = plists[0].removesuffix("Info.plist") + "PlugIns/CareWidget.appex/"
+            require(widget_path + "Info.plist" in names, "CareWidget extension missing")
+            extension = plistlib.loads(ipa.read(widget_path + "Info.plist"))
+            require(extension.get("CFBundleIdentifier") == BUNDLE + ".CareWidget" and
+                    extension.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.widgetkit-extension",
+                    "Wrong widget identifier")
+            require(str(extension.get("CFBundleVersion")) == number and
+                    extension.get("CFBundleShortVersionString") == info.get("CFBundleShortVersionString"),
+                    "Widget and app versions differ")
+            require(widget_path + "CareWidget" in names, "Widget executable missing")
     for marker in (*SCREENS, PREFIX + head):
         require(contains(binary, marker), f"Missing compiled marker {marker}")
     for old in (*PLACEHOLDERS, PREFIX + "local"):
@@ -71,7 +84,9 @@ def main():
         source.write_text(stamped(source.read_text(encoding="utf-8"), head), encoding="utf-8")
         print(f"Stamped {head} for build {number}")
     else:
-        verify(Path("build/ios/ipa"), head, number)
+        widget = Path(".widget-build").read_text().strip() == "included"
+        verify(Path("build/ios/ipa"), head, number, widget=widget)
+        print("Verified embedded CareWidget" if widget else "App-only export without CareWidget")
         print(f"Verified {BUNDLE} build {number} at {head} with Records, Factory and Calculators")
 
 
