@@ -7,7 +7,11 @@ struct MealLogView: View {
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var reminders = DoseReminders.shared
-    @State private var day = Date()
+    @State private var selectedDay: Date?
+    private var day: Date {
+        get { selectedDay ?? Date() }
+        nonmutating set { selectedDay = Calendar.current.isDateInToday(newValue) ? nil : newValue }
+    }
     @State private var opening: Date?
     @State private var draft: MealDraft?
     @State private var settings = false
@@ -44,7 +48,9 @@ struct MealLogView: View {
                 self.draft = nil
             }
         } else {
-            dashboard
+            TimelineView(.everyMinute) { _ in
+                dashboard(at: Date())
+            }
         }
     }
 
@@ -54,19 +60,32 @@ struct MealLogView: View {
         draft = MealDraft(entry: entry, scheduled: scheduled, time: Date())
     }
 
-    private var dashboard: some View {
+    private func dashboard(at now: Date) -> some View {
         let today = Calendar.current.isDateInToday(day)
         let history = reminders.mealEntries.filter { Calendar.current.isDate($0.fedAt, inSameDayAs: day) }
+        let progress = MealProgress(menu: reminders.menu, entries: reminders.mealEntries, now: now,
+                                    original: { reminders.mealPlan?.originalOccurrence($0) ?? $0 })
         return List {
             Section {
-                DatePicker("History", selection: $day, in: ...Date(), displayedComponents: .date)
+                NavigationLink {
+                    FeedingTimeView()
+                } label: {
+                    Label("Feeding time", systemImage: "fork.knife").font(.headline)
+                }
+            }
+            Section {
+                if today { progressRows(progress) }
+                DatePicker("History", selection: Binding(get: { day }, set: { day = $0 }),
+                           in: ...Date(), displayedComponents: .date)
                 if !today { Button("Back to today") { day = Date() } }
                 if let latest = reminders.mealEntries.first, today {
                     LabeledContent("Last fed", value: stamp(latest.fedAt))
                         .font(.subheadline.weight(.semibold))
                 }
                 if !history.isEmpty {
-                    total("Grams", values: history.compactMap(\.grams), count: history.count)
+                    if !today || progress.crossMidnight || progress.goal == nil {
+                        total("Grams by time fed", values: history.compactMap(\.grams), count: history.count)
+                    }
                     total("Calories (kcal)", values: history.compactMap(\.kcal), count: history.count)
                 }
             } header: {
@@ -152,6 +171,70 @@ struct MealLogView: View {
             .presentationDetents([.medium, .large])
         }
         .onChange(of: reminders.review, initial: true) { _, _ in openPending() }
+    }
+
+    private func grams(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...2))) + " g"
+    }
+
+    @ViewBuilder
+    private func progressRows(_ progress: MealProgress) -> some View {
+        let total = progress.day
+        if let remaining = progress.remaining, let goal = progress.goal {
+            LabeledContent("Remaining today", value: grams(remaining))
+                .font(.title3.weight(.semibold)).monospacedDigit()
+            if let portion = progress.adjustedAverage ?? progress.perMeal, portion > 0 {
+                let count = progress.mealsLeft
+                LabeledContent(count == 1 ? "Last meal" : "Even split · \(count) meals left", value: grams(portion))
+                    .font(.headline).monospacedDigit()
+            }
+            LabeledContent("Fed for today’s plan", value: "\(grams(total.grams)) of \(grams(goal))")
+                .font(.subheadline)
+        } else if !total.complete {
+            Text("\(grams(total.grams)) recorded · \(total.count - total.measured) without a weight")
+                .foregroundStyle(Theme.sub).font(.subheadline)
+        }
+        if let balance = progress.balance, abs(balance) >= 0.005 {
+            VStack(alignment: .leading, spacing: 4) {
+                if let next = progress.nextMeal {
+                    LabeledContent("Next meal to balance", value: grams(next))
+                        .font(.headline).monospacedDigit()
+                }
+                Text("\(grams(abs(balance))) \(balance > 0 ? "under" : "over") plan · Last 30 hours")
+                    .font(.footnote).foregroundStyle(Theme.sub)
+                if let normal = progress.portion, progress.nextMeal != nil {
+                    Text("Then \(grams(normal)) per meal").font(.footnote).foregroundStyle(Theme.sub)
+                }
+            }
+        }
+        if progress.crossMidnight {
+            Text("Meals count toward their scheduled day. History uses the time fed.")
+                .font(.footnote).foregroundStyle(Theme.sub)
+        }
+        DisclosureGroup {
+            ForEach(progress.recent) { meal in
+                LabeledContent(stamp(meal.fedAt), value: meal.grams.map { grams($0) } ?? "No weight")
+                    .font(.subheadline)
+            }
+            if !progress.missedSlots.isEmpty {
+                Text("Unlogged times on the current plan").font(.footnote.weight(.medium))
+                ForEach(progress.missedSlots, id: \.self) { date in
+                    Text(stamp(date)).font(.subheadline).foregroundStyle(Theme.sub)
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent("Last 30 hours", value: grams(progress.rolling.grams) +
+                               (progress.rolling.complete ? "" : " recorded"))
+                    .font(.headline).monospacedDigit()
+                let count = progress.rolling.count
+                let open = progress.missedSlots.count
+                Text((count == 1 ? "1 feeding" : "\(count) feedings") +
+                     (open > 0 ? " · \(open) unlogged" : "") +
+                     (progress.rolling.complete ? "" : " · Missing weights"))
+                    .font(.caption).foregroundStyle(Theme.sub)
+            }
+        }
     }
 
     private var syncFooter: some View {

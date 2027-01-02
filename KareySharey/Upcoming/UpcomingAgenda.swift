@@ -93,17 +93,22 @@ struct DoseBatch: Identifiable {
     let suggested: Set<String>
 
     init(snapshot: UpcomingSnapshot, now: Date, calendar: Calendar, pending: Set<String>,
-         failed: Set<String>, snoozed: [String: Date], stale: Bool) {
+         failed: Set<String>, snoozed: [String: Date], stale: Bool,
+         reviewing group: UpcomingAgenda.Group? = nil) {
         self.snapshot = snapshot
         let agenda = UpcomingAgenda(snapshot: snapshot, now: now, calendar: calendar,
                                     pending: pending, failed: failed)
         available = agenda.groups.filter {
             [.overdue, .next, .later, .asNeeded, .paused].contains($0.kind)
         }.flatMap(\.medications)
-        let next = agenda.groups.first { $0.kind == .next }?.medications ?? []
+        // Review only the section the owner tapped. A late section must never
+        // silently include the next, unrelated round of medication.
+        let next = group?.medications ?? agenda.groups.first { $0.kind == .next }?.medications ?? []
+        let eligibleIDs = Set(available.map(\.id))
+        let overdue = group?.kind == .overdue
         suggested = Set(next.compactMap { med -> String? in
-            guard !stale, !med.isPaused, !med.asNeeded, let due = med.nextDue,
-                  abs(due.timeIntervalSince(now)) <= 3600,
+            guard !stale, eligibleIDs.contains(med.id), !med.isPaused, !med.asNeeded, let due = med.nextDue,
+                  overdue ? due <= now : abs(due.timeIntervalSince(now)) <= UpcomingAgenda.window,
                   (snoozed[med.id] ?? .distantPast) <= now,
                   now.timeIntervalSince(agenda.mostRecent[med.id] ?? .distantPast) >= 3600
             else { return nil }
@@ -136,5 +141,65 @@ struct DoseBatch: Identifiable {
             if minutes > 0 { return "Earlier than scheduled" }
         }
         return nil
+    }
+}
+
+/// Home records exactly the visible round. Keep older missed entries in Upcoming,
+/// where their times and amounts can be reviewed separately.
+struct HomeMedicationRound: Equatable {
+    static let window: TimeInterval = 2 * 60 * 60
+    let pet: Pet
+    let medications: [Medication]
+    let details: [String: DoseDetails]
+    let review: [Medication]
+    let overdueCount: Int
+    private let history: Set<Dose>
+
+    var canLog: Bool { !medications.isEmpty && details.count == medications.count }
+
+    init(snapshot: UpcomingSnapshot, now: Date, pending: Set<String>, failed: Set<String>,
+         snoozed: [String: Date], stale: Bool) {
+        pet = snapshot.pet
+        let agenda = UpcomingAgenda(snapshot: snapshot, now: now, calendar: .current,
+                                    pending: pending, failed: failed)
+        let scheduled = agenda.groups.filter { [.overdue, .next, .later].contains($0.kind) }
+            .flatMap(\.medications).filter { (snoozed[$0.id] ?? .distantPast) <= now }
+        let start = now.addingTimeInterval(-Self.window)
+        let end = now.addingTimeInterval(Self.window)
+        overdueCount = scheduled.filter { ($0.nextDue ?? .distantFuture) < start }.count
+        let upcoming = scheduled.filter { ($0.nextDue ?? .distantPast) >= start }
+        let inWindow = upcoming.prefix { ($0.nextDue ?? .distantFuture) <= end }
+
+        // A saved dose is distinct from the label strength or a previous administration.
+        // Two active prescriptions with the same name need individual review.
+        func key(_ med: Medication) -> String { med.name.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let names = Dictionary(grouping: snapshot.medications.filter { !$0.isPaused }, by: key)
+        let ids = Dictionary(grouping: snapshot.medications, by: \.id)
+        var ready: [Medication] = []
+        var amounts: [String: DoseDetails] = [:]
+        var needsReview: [Medication] = []
+        for med in inWindow {
+            let last = agenda.mostRecent[med.id] ?? .distantPast
+            guard !med.id.isEmpty, ids[med.id]?.count == 1, !key(med).isEmpty, names[key(med)]?.count == 1,
+                  med.revision?.isEmpty == false, (med.intervalHours ?? 0) > 0 || med.scheduleSource == "doses",
+                  let due = med.nextDue, due.timeIntervalSince(last) > Self.window,
+                  now.timeIntervalSince(last) >= 3600, med.hasDefault,
+                  let usual = med.usual, usual.valid, usual.amount != nil,
+                  !Dose.isInjection(med.presentation), !Dose.isInjection(usual.route)
+            else {
+                needsReview.append(med)
+                continue
+            }
+            ready.append(med)
+            amounts[med.id] = usual
+        }
+        if inWindow.isEmpty, let next = upcoming.first?.nextDue {
+            // Before the window opens, preview the next scheduled group only.
+            ready = Array(upcoming.prefix { ($0.nextDue ?? .distantFuture).timeIntervalSince(next) <= UpcomingAgenda.window })
+        }
+        medications = ready
+        details = stale ? [:] : amounts
+        review = needsReview
+        history = Set(snapshot.doses.filter { amounts[$0.medicationID] != nil })
     }
 }

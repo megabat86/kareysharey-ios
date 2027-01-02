@@ -14,37 +14,15 @@ struct HomeView: View {
         Screen("") {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    HomeFeedingCard()
+                    if !reminders.siblingMealIssues.isEmpty || reminders.mealSyncIssue != nil {
+                        Button("Meals waiting to sync · Retry") { reminders.refreshFeedings() }
+                            .font(.subheadline).foregroundStyle(Theme.alert)
+                    }
                     if let current = store.snapshot {
+                        HomeMedicationCard(snapshot: current, showUpcoming: showUpcoming)
+                            .id(current.pet.id)
                         HomePhoto(pet: current.pet, refresh: photoRefresh).id(current.pet.id)
-                        if store.stale {
-                            Label("Saved schedule · Open Upcoming to refresh", systemImage: "icloud.slash")
-                        }
-                        Button(action: showUpcoming) {
-                            Card {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    HStack {
-                                        Label("Upcoming", systemImage: "clock").font(.headline).foregroundStyle(DoseTheme.teal)
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                    }
-                                    Text("Active medications · \(current.medications.filter { !$0.isPaused }.count)")
-                                        .font(.subheadline).foregroundStyle(Theme.sub)
-                                    if !store.failed.isEmpty {
-                                        Label("Check unconfirmed entries", systemImage: "exclamationmark.circle")
-                                    } else if !store.pending.isEmpty {
-                                        Label("Waiting to sync · \(store.pending.count)", systemImage: "icloud.and.arrow.up")
-                                    }
-                                    if let next = current.medications.filter({
-                                        !$0.isPaused && !$0.asNeeded && $0.nextDue != nil &&
-                                            store.pending[$0.id] == nil && !store.failed.contains($0.id)
-                                    }).min(by: { ($0.nextDue ?? .distantFuture) < ($1.nextDue ?? .distantFuture) }),
-                                       let date = next.nextDue {
-                                        Text(next.name).font(.title2.bold())
-                                        Text(date.formatted(date: .abbreviated, time: .shortened))
-                                    }
-                                }
-                            }
-                        }.buttonStyle(.plain)
                         if let latest = current.doses.first {
                             Card {
                                 VStack(alignment: .leading, spacing: 10) {
@@ -116,6 +94,148 @@ struct HomeView: View {
                 .font(.subheadline).foregroundStyle(Theme.sub)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+@MainActor
+private struct HomeMedicationCard: View {
+    let snapshot: UpcomingSnapshot
+    let showUpcoming: () -> Void
+    @EnvironmentObject private var store: DoseStore
+    @ObservedObject private var reminders = DoseReminders.shared
+    @State private var saving = false
+    @State private var issue: String?
+
+    private func round(for current: UpcomingSnapshot, at date: Date) -> HomeMedicationRound {
+        HomeMedicationRound(snapshot: current, now: date, pending: Set(store.pending.keys),
+                            failed: store.failed, snoozed: reminders.snoozed, stale: store.stale)
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 15)) { tick in
+            let displayed = round(for: snapshot, at: tick.date)
+            Card {
+                VStack(alignment: .leading, spacing: 10) {
+                    Button(action: showUpcoming) {
+                        HStack {
+                            Label("\(displayed.pet.name) · Next meds", systemImage: "pills")
+                                .font(.headline)
+                            Spacer()
+                            Text("Details").font(.subheadline)
+                            Image(systemName: "chevron.right").font(.footnote.bold())
+                        }
+                        .foregroundStyle(DoseTheme.teal)
+                        .frame(minHeight: 36).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    if store.stale {
+                        Label("Saved schedule · Pull down to refresh", systemImage: "icloud.slash")
+                            .font(.subheadline).foregroundStyle(Theme.sub)
+                    }
+                    if displayed.medications.isEmpty && displayed.review.isEmpty {
+                        Text("No upcoming doses.").foregroundStyle(Theme.sub)
+                    }
+                    ForEach(displayed.medications.indices, id: \.self) { index in
+                        let med = displayed.medications[index]
+                        if !displayed.canLog, !store.stale, med.revision?.isEmpty == false {
+                            Button { store.selection = med } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    medicationRow(med)
+                                    Text("Log early").font(.subheadline.bold()).foregroundStyle(Theme.blue)
+                                }.contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(saving || store.syncing || store.receipt != nil)
+                            .accessibilityHint("Review the amount and time for an early entry.")
+                        } else {
+                            medicationRow(med)
+                        }
+                    }
+                    if displayed.canLog {
+                        Button {
+                            log(displayed)
+                        } label: {
+                            Label(saving ? "Checking schedule…" : "Log meds", systemImage: "checkmark.circle")
+                                .font(.headline).foregroundStyle(Theme.onYellow)
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(Theme.yellow, in: RoundedRectangle(cornerRadius: 14))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(saving || store.syncing || store.receipt != nil)
+                        .accessibilityHint("Log the \(displayed.medications.count) doses shown above at the current time")
+                        .accessibilityIdentifier("home.logMeds")
+                    }
+                    if let issue { Text(issue).font(.subheadline).foregroundStyle(Theme.alert) }
+                    status(displayed)
+                }
+            }
+        }
+    }
+
+    private func medicationRow(_ med: Medication) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(med.name).font(.body.weight(.semibold))
+                Spacer()
+                if let due = med.nextDue {
+                    Text(due.formatted(date: Calendar.current.isDateInToday(due) ? .omitted : .abbreviated,
+                                       time: .shortened))
+                        .font(.subheadline.monospacedDigit())
+                }
+            }
+            if med.hasDefault, let usual = med.usual, usual.valid, usual.amount != nil {
+                Text(usual.summary).font(.subheadline).foregroundStyle(Theme.sub)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func status(_ displayed: HomeMedicationRound) -> some View {
+        if !displayed.review.isEmpty || displayed.overdueCount > 0 || !store.failed.isEmpty || !store.pending.isEmpty {
+            Button(action: showUpcoming) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !displayed.review.isEmpty {
+                        Text("Review in Upcoming").font(.subheadline.bold())
+                        ForEach(displayed.review.indices, id: \.self) { index in
+                            medicationRow(displayed.review[index])
+                        }
+                    }
+                    if displayed.overdueCount > 0 {
+                        Text("Earlier overdue doses · \(displayed.overdueCount)")
+                    }
+                    if !store.failed.isEmpty {
+                        Label("Check unconfirmed entries", systemImage: "exclamationmark.circle")
+                    } else if !store.pending.isEmpty {
+                        Label("Waiting to sync · \(store.pending.count)", systemImage: "icloud.and.arrow.up")
+                    }
+                }
+                .font(.subheadline).foregroundStyle(DoseTheme.teal)
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+    }
+
+    private func log(_ displayed: HomeMedicationRound) {
+        guard displayed.canLog, !saving, !store.syncing, !store.stale, store.receipt == nil else { return }
+        let givenAt = Date()
+        issue = nil
+        saving = true
+        Task { @MainActor in
+            defer { saving = false }
+            guard !store.syncing, store.snapshot?.pet == displayed.pet else { return }
+            await store.refresh()
+            guard !store.stale, !store.syncing, let current = store.snapshot else {
+                issue = "Couldn’t check the schedule. Nothing logged."
+                return
+            }
+            // No substitutions if a text, another device or the clock changed this round.
+            guard displayed == round(for: current, at: givenAt),
+                  displayed == round(for: current, at: Date()) else {
+                issue = "The schedule changed. Check the list again. Nothing logged."
+                return
+            }
+            issue = store.recordGroup(displayed.medications, at: givenAt, details: displayed.details)
+        }
     }
 }
 

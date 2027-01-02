@@ -109,7 +109,7 @@ struct KareyAPI: Sendable {
     }
 
     func addMedication(token: String, name: String, strength: String, presentation: String,
-                       hours: Double?, firstDue: Date?, usual: DoseDetails, key: String) async throws -> String {
+                       hours: Double?, firstDue: Date?, usual: DoseDetails, key: String, start: Date? = nil) async throws -> String {
         guard usual.valid, UUID(uuidString: key) != nil, !name.isEmpty,
               (firstDue == nil) == (hours == nil) else { throw KareyAPIError.rejected(400) }
         var body = usual.fields
@@ -118,6 +118,7 @@ struct KareyAPI: Sendable {
         body["strength"] = strength
         body["presentation"] = presentation
         body["firstDue"] = firstDue.map(OwnerDate.string) ?? ""
+        if let start { body["clockStart"] = OwnerDate.string(start) }
         if let hours {
             let minutes = hours * 60
             guard minutes.isFinite, minutes >= 1, minutes <= 120_000,

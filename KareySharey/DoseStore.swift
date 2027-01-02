@@ -99,7 +99,7 @@ final class DoseStore: ObservableObject {
     }
 
     func addMedication(name: String, strength: String, presentation: String, hours: Double?,
-                       firstDue: Date?, usual: DoseDetails, key: String) async -> String? {
+                       firstDue: Date?, usual: DoseDetails, key: String, start: Date? = nil) async -> String? {
         guard let token = credential, active(token), !stale, !syncing, snapshot != nil else {
             return "Refresh Upcoming before adding a medication."
         }
@@ -107,7 +107,7 @@ final class DoseStore: ObservableObject {
         do {
             let id = try await api.addMedication(token: token, name: name, strength: strength,
                                                  presentation: presentation, hours: hours,
-                                                 firstDue: firstDue, usual: usual, key: key)
+                                                 firstDue: firstDue, usual: usual, key: key, start: start)
             syncing = false
             await refresh()
             guard active(token), snapshot?.medications.contains(where: { $0.id == id }) == true else {

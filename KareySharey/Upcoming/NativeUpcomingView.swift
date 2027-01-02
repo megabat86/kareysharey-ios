@@ -136,6 +136,7 @@ struct NativeUpcomingView: View {
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var showingHistory = false
     @State private var showingPrescriptions = false
+    @State private var prescriptionID: String?
     @State private var batch: DoseBatch?
 
     init(snapshot: UpcomingSnapshot, pending: [String: Date] = [:], entries: [DoseJournal.Entry] = [],
@@ -178,7 +179,7 @@ struct NativeUpcomingView: View {
             DoseHistoryReport(snapshot: snapshot)
         }
         .sheet(isPresented: $showingPrescriptions, onDismiss: { Task { await onRefresh() } }) {
-            PrescriptionTracker()
+            PrescriptionTracker(selectedID: prescriptionID)
         }
         .sheet(item: $batch) { draft in
             GroupDoseReview(batch: draft)
@@ -200,7 +201,7 @@ struct NativeUpcomingView: View {
                         .font(.subheadline.weight(.semibold)).foregroundStyle(DoseTheme.amber)
                 }
                 // Keep multi-select available even when every schedule is off or as needed.
-                if draft.available.count > 1 && !agenda.groups.contains(where: { $0.kind == .next }) {
+                if draft.available.count > 1 && !agenda.groups.contains(where: { $0.kind == .next || $0.kind == .overdue }) {
                     groupButton(draft).clipShape(RoundedRectangle(cornerRadius: 14))
                 }
                 if agenda.groups.isEmpty && prescriptions.isEmpty {
@@ -240,7 +241,7 @@ struct NativeUpcomingView: View {
             VStack(spacing: 0) {
                 ForEach(rows, id: \.medicationID) { dose in
                     if dose.id != rows.first?.id { Divider().padding(.leading, 16) }
-                    Button { showingPrescriptions = true } label: {
+                    Button { prescriptionID = dose.medicationID; showingPrescriptions = true } label: {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(dose.name).font(.headline)
@@ -249,7 +250,7 @@ struct NativeUpcomingView: View {
                                 if let details = dose.details, details.valid, !details.summary.isEmpty {
                                     Text(details.summary).font(.subheadline).foregroundStyle(DoseTheme.muted)
                                 }
-                                Text("Medications & refills").font(.footnote.weight(.semibold))
+                                Text("Edit inventory & refills").font(.footnote.weight(.semibold))
                                     .foregroundStyle(DoseTheme.teal)
                             }
                             Spacer(minLength: 0)
@@ -258,7 +259,7 @@ struct NativeUpcomingView: View {
                         .padding(16).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityHint("Opens the medication and refill list for \(snapshot.pet.name)")
+                    .accessibilityHint("Edit this prescription for \(snapshot.pet.name)")
                     .accessibilityIdentifier("upcoming.recentMedication")
                 }
             }
@@ -320,6 +321,7 @@ struct NativeUpcomingView: View {
 
     private func medicationGroup(_ group: UpcomingAgenda.Group, agenda: UpcomingAgenda, draft: DoseBatch, now: Date) -> some View {
         let isNext = group.kind == .next
+        let overdue = group.kind == .overdue
         return VStack(alignment: .leading, spacing: 8) {
             if group.kind == .later, let date = group.medications.first?.nextDue {
                 Label("Later · " + TimeLabel.stamp(date, now: now, calendar: calendar), systemImage: "clock")
@@ -328,6 +330,12 @@ struct NativeUpcomingView: View {
                 sectionTitle(group.kind)
             }
             VStack(alignment: .leading, spacing: 0) {
+                if overdue && draft.available.count > 1 {
+                    groupButton(DoseBatch(snapshot: snapshot, now: now, calendar: calendar,
+                                         pending: pendingIDs, failed: failed, snoozed: snoozed,
+                                         stale: isStale, reviewing: group))
+                    Divider().padding(.horizontal, 16)
+                }
                 if isNext, let date = group.medications.first?.nextDue {
                     if group.medications.count > 1 {
                         Button { batch = draft } label: {

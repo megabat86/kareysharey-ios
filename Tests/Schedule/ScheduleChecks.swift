@@ -50,8 +50,109 @@ struct ScheduleChecks {
         print("Passed cached prescription, reminder, batch, pending dose and sibling isolation checks")
     }
 
+    static func checkHomeRound() throws {
+        let now = Date(timeIntervalSince1970: 1782230400)
+        let pet = Pet(id: "a", name: "A", slug: "a")
+        let usual = DoseDetails(amount: 0.5, unit: "tablet", route: "oral")
+        func med(_ id: String, due: Double = 0, name: String? = nil, last: Double = -43200,
+                 prn: Bool = false, hours: Double? = 12) -> Medication {
+            Medication(id: id, name: name ?? "Rx \(id)", strength: "10 mg", presentation: "tablet",
+                       perDose: 1, intervalHours: hours, asNeeded: prn, lastDose: now.addingTimeInterval(last),
+                       nextDue: now.addingTimeInterval(due), usual: usual, revision: "v1", defaultSaved: true)
+        }
+        let early = med("early", due: 7200), late = med("late", due: -7200), regular = med("regular")
+        let backlog = med("old", due: -7201), future = med("later", due: 7201)
+        let scheduled = [future, early, regular, backlog, late]
+        func snapshot(_ meds: [Medication], _ doses: [Dose] = [], owner: Pet? = nil) -> UpcomingSnapshot {
+            UpcomingSnapshot(pet: owner ?? pet, medications: meds, doses: doses, appointments: [], fetchedAt: now)
+        }
+        func round(_ current: UpcomingSnapshot, at: Date? = nil, pending: Set<String> = [],
+                   failed: Set<String> = [], snoozed: [String: Date] = [:], stale: Bool = false) -> HomeMedicationRound {
+            HomeMedicationRound(snapshot: current, now: at ?? now, pending: pending, failed: failed,
+                                snoozed: snoozed, stale: stale)
+        }
+        let current = snapshot(scheduled)
+        let displayed = round(current)
+        precondition(displayed.canLog && displayed.medications == [late, regular, early])
+        precondition(displayed.overdueCount == 1 && displayed.review.isEmpty)
+        precondition(displayed.details == ["early": usual, "regular": usual, "late": usual])
+        precondition(round(current, at: now.addingTimeInterval(1)) != displayed)
+        precondition(!round(current, stale: true).canLog)
+        let preview = round(snapshot([backlog, med("tomorrow", due: 30000), future]))
+        precondition(preview.medications == [future] && !preview.canLog && preview.overdueCount == 1)
+        let busy = round(current, pending: ["regular"], failed: ["early"],
+                         snoozed: ["late": now.addingTimeInterval(600)])
+        precondition(busy.medications == [future] && !busy.canLog)
+        precondition(round(current, snoozed: ["regular": now]) == displayed)
+        var missing = med("missing"), paused = med("paused"), unverified = med("unverified")
+        missing.defaultSaved = false
+        paused.paused = true
+        unverified.revision = nil
+        var empty = med("empty"), injection = med("injection"), invalid = med("invalid")
+        empty.usual = DoseDetails(amount: nil, unit: nil, route: "oral")
+        invalid.usual = DoseDetails(amount: -1, unit: "tablet", route: nil)
+        injection.usual = DoseDetails(amount: 1, unit: "mL", route: "SQ")
+        let ambiguous = [med("other", name: "rx-REGULAR"), regular, early, early]
+        let uncertain = [missing, unverified, empty, injection, invalid, med("unknown", hours: nil),
+                         med("recent", due: 7200, last: -300), med("givenEarly", last: -5400)] + ambiguous
+        let mixed = round(snapshot(uncertain + [late, paused, med("prn", prn: true)]))
+        precondition(mixed.review.count == uncertain.count && mixed.canLog && mixed.medications == [late])
+        precondition(!round(snapshot(uncertain)).canLog)
+        let sms = Dose(id: "sms", medicationID: regular.id, name: regular.name, givenAt: now, loggedAt: now)
+        let updated = round(snapshot(scheduled, [sms]))
+        precondition(updated != displayed && updated.medications == [late, early])
+        var changed = regular
+        changed.usual = DoseDetails(amount: 1, unit: "tablet", route: "oral")
+        precondition(round(snapshot([late, changed, early, backlog, future])) != displayed)
+        let other = Pet(id: "b", name: "B", slug: "b")
+        precondition(round(snapshot(scheduled, owner: other)) != displayed)
+
+        var journal = DoseJournal(petID: pet.id, cached: current)
+        let savedAt = now.addingTimeInterval(1)
+        precondition(journal.addGroup(displayed.medications, at: now, now: savedAt,
+                                      details: displayed.details) == nil)
+        precondition(journal.entries.map(\.med) == displayed.medications)
+        precondition(journal.entries.allSatisfy { $0.givenAt == now && $0.details == usual })
+        let after = round(journal.display!, pending: Set(journal.pending.keys))
+        precondition(!after.canLog && after.medications == [future])
+        precondition(journal.addGroup(displayed.medications, at: now, now: savedAt,
+                                      details: displayed.details) != nil && journal.entries.count == 3)
+        // A manually reviewed dose outside Home's window remains loggable.
+        let manual = snapshot([future])
+        let batch = DoseBatch(snapshot: manual, now: now, calendar: .current, pending: [],
+                              failed: [], snoozed: [:], stale: false)
+        precondition(batch.available == [future] && batch.suggested.isEmpty)
+        precondition(batch.caution(future, at: now) == "Earlier than scheduled")
+        var reviewed = DoseJournal(petID: pet.id, cached: manual)
+        precondition(reviewed.add(future, at: now, now: now, details: usual) == nil)
+
+        // A 10:30 log for a noon dose keeps its actual time. After the server
+        // returns the midnight slot, Home must not re-offer noon or 22:30.
+        let noon = now.addingTimeInterval(90 * 60)
+        let first = med("anchor", due: 90 * 60)
+        let original = snapshot([first])
+        let quick = round(original)
+        var replay = DoseJournal(petID: pet.id, cached: original)
+        precondition(quick.canLog && replay.addGroup(quick.medications, at: now, now: now, details: quick.details) == nil)
+        let saved = replay.entries[0]
+        let receipt = Dose(id: "record", medicationID: first.id, name: first.name,
+                           givenAt: now, loggedAt: savedAt, details: saved.details, clientKey: saved.id)
+        precondition(!round(snapshot([first], [receipt]), at: noon).canLog)
+        let midnight = noon.addingTimeInterval(12 * 3600)
+        let next = med("anchor", due: midnight.timeIntervalSince(now), last: 0)
+        try replay.reconcile(snapshot([next], [receipt]))
+        let synced = replay.display!
+        precondition(replay.entries.isEmpty && synced.doses[0].givenAt == now)
+        precondition(round(synced, at: noon).medications.first?.nextDue == midnight)
+        precondition(!round(synced, at: noon).canLog)
+        precondition(!round(synced, at: midnight.addingTimeInterval(-7201)).canLog)
+        precondition(round(synced, at: midnight.addingTimeInterval(-7200)).canLog)
+        print("Passed Home two-hour bounds, visible doses, saved amounts, snooze, changes, pet isolation and duplicate checks")
+    }
+
     static func main() throws {
         try checkPrescriptionHistory()
+        try checkHomeRound()
         let now = Date(timeIntervalSince1970: 1782230400)
         let pet = Pet(id: "test-only", name: "Example", slug: "test-pet")
         func med(_ id: Int, _ due: Int?, _ last: Int = -7200, prn: Bool = false) -> Medication {
@@ -81,6 +182,16 @@ struct ScheduleChecks {
         let mixedBatch = DoseBatch(snapshot: mixed, now: now, calendar: .current, pending: [],
                                    failed: [], snoozed: [:], stale: false)
         precondition(mixedBatch.suggested == ["10", "11", "13"])
+        let past = snapshot([med(20,-5400,-43800), med(21,-6500,-45000), med(22,-7200,-45900),
+                             med(23,0), med(24,nil,prn:true), med(25,-6000,-40100)])
+        let late = UpcomingAgenda(snapshot: past, now: now, calendar: .current, pending: ["25"], failed: [])
+        let round = late.groups.first { $0.kind == .overdue }!
+        func lateBatch(_ stale: Bool) -> DoseBatch {
+            DoseBatch(snapshot: past, now: now, calendar: .current, pending: ["25"], failed: [],
+                      snoozed: ["22": now.addingTimeInterval(600)], stale: stale, reviewing: round)
+        }
+        precondition(lateBatch(false).suggested == ["20","21"])
+        precondition(lateBatch(true).suggested.isEmpty)
         precondition(mixedBatch.caution(eight, at: now) == "43 min earlier than scheduled")
         let after = UpcomingAgenda(snapshot: mixed, now: now.addingTimeInterval(2700),
                                    calendar: .current, pending: [], failed: [])

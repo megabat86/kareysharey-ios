@@ -3,7 +3,7 @@ import Foundation
 import CryptoKit
 #endif
 
-/// A reminder identifies the planned occurrence. The history and daily totals use fedAt.
+/// The planned day follows the scheduled occurrence. Actual history always uses fedAt.
 struct MealEntry: Codable, Equatable, Identifiable {
     let id: UUID
     let scheduled: Date?
@@ -60,6 +60,7 @@ struct MealHistory {
         var deviceOnly: [UUID]?
         var confirmed: MealDocuments?
         var sending: MealDocuments?
+        var pendingFamily: Set<UUID>?
 
         var privateIDs: Set<UUID> { Set(deviceOnly ?? entries.map(\.id)) }
     }
@@ -180,10 +181,10 @@ struct MealHistory {
     }
 
     @discardableResult
-    func save(_ entry: MealEntry, replacing old: MealEntry?) throws -> [MealEntry] {
+    func save(_ entry: MealEntry, replacing old: MealEntry?, family: Bool = false) throws -> [MealEntry] {
         guard entry.valid, entry.fedAt <= Date() else { throw Failure.invalid }
         if let old, old.id != entry.id { throw Failure.changed }
-        return try update(removing: old, inserting: entry)
+        return try update(removing: old, inserting: entry, family: family)
     }
 
     @discardableResult
@@ -192,7 +193,7 @@ struct MealHistory {
     }
 
     /// Serialize read-modify-write across sheets. Reject stale edits and repeated taps.
-    private func update(removing old: MealEntry?, inserting new: MealEntry?) throws -> [MealEntry] {
+    private func update(removing old: MealEntry?, inserting new: MealEntry?, family: Bool = false) throws -> [MealEntry] {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         var state = try record()
@@ -201,11 +202,14 @@ struct MealHistory {
         if let old {
             guard let i = entries.firstIndex(of: old) else { throw Failure.changed }
             entries.remove(at: i)
-            if new == nil { legacy.remove(old.id) }
+            if new == nil { legacy.remove(old.id); state.pendingFamily?.remove(old.id) }
         }
         if let new {
             guard !entries.contains(where: { $0.id == new.id || (new.scheduled != nil && $0.scheduled == new.scheduled) })
             else { throw Failure.duplicate }
+            if family {
+                state.pendingFamily = (state.pendingFamily ?? []).union([new.id])
+            }
             entries.insert(new, at: 0)
             entries.sort { $0.fedAt > $1.fedAt }
         }
@@ -217,6 +221,10 @@ struct MealHistory {
 }
 
 extension MealHistory {
+    var needsFamilySync: Bool {
+        get throws { try record().pendingFamily?.isEmpty == false }
+    }
+
     var hasPrivateMenu: Bool {
         get throws {
             guard let saved = try savedMenu() else { return false }
@@ -303,6 +311,12 @@ extension MealHistory {
         next.entries = entries.sorted { $0.fedAt > $1.fedAt }
         next.deviceOnly = personal.map(\.id)
         next.confirmed = base
+        // A reply can be lost or an edit can win the race with an upload.
+        // Retire the outbox flag only after the same document is read back.
+        next.pendingFamily = before.pendingFamily?.filter { id in
+            let key = id.uuidString
+            return target[key] != remote[key]
+        }
         // Persist the write intent BEFORE issuing any request. A new edit during
         // an upload changes entries but leaves the in-flight snapshot intact.
         next.sending = writes.isEmpty ? nil : target

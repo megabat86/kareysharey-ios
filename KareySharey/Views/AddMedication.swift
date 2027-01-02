@@ -11,9 +11,8 @@ struct AddMedication: View {
     @State private var strength = ""
     @State private var presentation = ""
     @State private var usual = DoseDraft(nil)
-    @State private var scheduled = false
+    @State private var scheduled = true
     @State private var frequency = ""
-    @State private var minutes = false
     @State private var firstDue = Date()
     @State private var saving = false
     @State private var message: String?
@@ -22,14 +21,9 @@ struct AddMedication: View {
 
     private var hours: Double? {
         guard scheduled, let value = DoseDraft.number(frequency) else { return nil }
-        let total = minutes ? value : value * 60
+        let total = value * 60
         guard (1...120_000).contains(total.rounded()), abs(total.rounded() - total) < 0.000001 else { return nil }
         return total.rounded() / 60
-    }
-
-    private var firstDueRange: ClosedRange<Date> {
-        let now = Date()
-        return now.addingTimeInterval(-30 * 86_400)...now.addingTimeInterval(730 * 86_400)
     }
 
     private func clean(_ value: String) -> String {
@@ -48,7 +42,7 @@ struct AddMedication: View {
     private var canSave: Bool {
         pet != nil && pet?.id == store.snapshot?.pet.id && !saving && !store.stale && !store.syncing &&
             !clean(name).isEmpty && issue == nil && usual.details != nil &&
-            (!scheduled || (hours != nil && firstDueRange.contains(firstDue)))
+            (!scheduled || hours != nil)
     }
 
     var body: some View {
@@ -59,21 +53,17 @@ struct AddMedication: View {
                         .textInputAutocapitalization(.words).autocorrectionDisabled()
                     TextField("Product strength (optional)", text: $strength)
                         .autocorrectionDisabled()
-                    TextField("Form, such as tablet (optional)", text: $presentation)
                     if let issue { Text(issue).foregroundStyle(DoseTheme.amber).font(.footnote) }
                 } header: {
                     Label(pet?.name ?? "Medication", systemImage: "pawprint.fill")
-                } footer: {
-                    Text("Enter the strength printed on the package. You can record a different amount each time.")
-                }
-                Section {
-                    DoseFields(draft: $usual, usual: true, amounts: [])
-                } header: {
-                    Text("Usual dose · Optional")
-                } footer: {
-                    Text("These details prefill future entries. Adding this medication won’t log a dose.")
                 }
                 schedule
+                Section {
+                    DisclosureGroup("Form & usual dose") {
+                        TextField("Form, such as tablet", text: $presentation)
+                        DoseFields(draft: $usual, usual: true, amounts: [])
+                    }
+                }
                 if let message {
                     Section { Text(message).foregroundStyle(DoseTheme.amber) }
                 }
@@ -104,42 +94,31 @@ struct AddMedication: View {
 
     private var schedule: some View {
         Section {
-            Toggle("Schedule doses", isOn: $scheduled)
             if scheduled {
                 HStack {
                     Text("Every")
-                    TextField("Interval", text: $frequency)
+                    TextField("Hours", text: $frequency)
                         .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-                        .accessibilityLabel(minutes ? "Interval in minutes" : "Interval in hours")
-                    Picker("Interval unit", selection: $minutes) {
-                        Text("hours").tag(false)
-                        Text("minutes").tag(true)
-                    }
-                    .labelsHidden().pickerStyle(.menu)
-                    .onChange(of: minutes) { _, _ in frequency = "" }
+                        .accessibilityLabel("Hours between doses")
+                    Text("hours")
                 }
-                if hours == nil {
-                    Text("Choose a whole number of minutes, from one minute to 2,000 hours.")
-                        .foregroundStyle(DoseTheme.amber).font(.footnote)
-                }
-                DatePicker("First due", selection: $firstDue, in: firstDueRange,
-                           displayedComponents: [.date, .hourAndMinute])
+                DatePicker("Start time", selection: $firstDue, displayedComponents: .hourAndMinute)
             }
-        } footer: {
-            Text(scheduled ? "The first reminder uses the date and time you choose here."
-                           : "Reminders are off. You can log doses as needed.")
+            Toggle("As needed", isOn: Binding(get: { !scheduled }, set: { scheduled = !$0 }))
         }
     }
 
     private func save() {
         guard canSave, let details = usual.details else { return }
         let interval = hours
-        let first = scheduled ? Date(timeIntervalSince1970: floor(firstDue.timeIntervalSince1970 / 60) * 60) : nil
+        let clock = interval.flatMap { PrescriptionInventory.clock(firstDue, hours: $0) }
+        let first = clock?.next
+        guard !scheduled || first != nil else { return }
         message = nil
         saving = true
         Task { @MainActor in
             let feedback = await store.addMedication(name: clean(name), strength: clean(strength),
-                presentation: clean(presentation), hours: interval, firstDue: first, usual: details, key: key)
+                presentation: clean(presentation), hours: interval, firstDue: first, usual: details, key: key, start: clock?.start)
             saving = false
             if let feedback { message = feedback } else { dismiss() }
         }
